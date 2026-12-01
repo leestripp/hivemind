@@ -4,8 +4,8 @@
 #
 # Runs the installed ~/.local/bin/hive-client with the container's existing GPU, Wayland,
 # PipeWire/Pulse audio and D-Bus session integration. Client settings persist
-# in cpp-dev's /home/daedalus. The container must already be running; launching
-# the client does not stop or replace the development container.
+# in cpp-dev's /home/daedalus. Launching starts the container when necessary
+# and never stops or replaces the development container.
 #
 # Optional overrides:
 #   HIVEMIND_CLIENT_CONTAINER  container name (default: cpp-dev)
@@ -23,8 +23,8 @@ if ! podman container exists "$CONTAINER"; then
     exit 1
 fi
 if [ "$(podman inspect --format '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
-    echo "hive-client: container '$CONTAINER' is not running; start it first" >&2
-    exit 1
+    echo "hive-client: starting container '$CONTAINER'" >&2
+    podman start "$CONTAINER" >/dev/null
 fi
 if ! podman exec "$CONTAINER" test -x "$CLIENT"; then
     echo "hive-client: '$CLIENT' is not executable in $CONTAINER; deploy it first" >&2
