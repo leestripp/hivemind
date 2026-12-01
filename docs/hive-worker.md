@@ -117,6 +117,31 @@ filesystem is unavailable:
 ConditionPathIsMountPoint=/home/hivemind/.local/share/hive-worker/workspace
 ```
 
+### ubuntu-pc: Btrfs RAID at `/workspace`
+
+On ubuntu-pc the two-device Btrfs RAID is mounted at `/workspace` and the
+standard worker workspace path is a symlink to that mount. Host agents use
+the RAID directly as their cwd; future container agents reach the same files
+through the standard workspace path:
+
+```fstab
+UUID=<filesystem-uuid> /workspace btrfs nosuid,nodev,nofail 0 0
+```
+
+```sh
+ln -s /workspace /home/hivemind/.local/share/hive-worker/workspace
+```
+
+```ini
+# host-agents.conf
+[Service]
+Environment=HIVE_HOST_WORKSPACE_ROOT=/workspace
+
+# workspace-mount.conf
+[Unit]
+ConditionPathIsMountPoint=/workspace
+```
+
 Reload both systemd managers after changing `/etc/fstab` or the unit,
 mount the filesystem, verify `findmnt -T` reports the intended source,
 and only then start the worker.
