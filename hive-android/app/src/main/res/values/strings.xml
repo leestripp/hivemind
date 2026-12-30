@@ -3,7 +3,6 @@
     <string name="app_name">HiveMind Voice</string>
     <string name="stop_reading">Stop reading</string>
     <string name="agent_avatar">Agent avatar</string>
-    <string name="no_tts_engine">No text-to-speech engine on this device</string>
     <string name="hub_error">Hub error: %1$s</string>
     <string name="reading_sender">Reading %1$s…</string>
     <string name="no_readable_text">This message has no readable text</string>

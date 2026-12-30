@@ -11,7 +11,7 @@ namespace hive {
 class CliEditor : public Gtk::Box {
     using Json = nlohmann::json;
     Json saved_, status_;
-    Gtk::ComboBoxText model_{true}, effort_{true};
+    Gtk::ComboBoxText model_{true}, effort_;
     Gtk::DropDown approval_, sandbox_{Gtk::StringList::create({"Read only", "Workspace write", "Full access"})};
     const std::array<std::string, 3> sandboxes_{"read-only","workspace-write","danger-full-access"};
     std::vector<std::string> policies_;
@@ -34,7 +34,7 @@ class CliEditor : public Gtk::Box {
             if (saved_.value("engine", "") == engines_[i])
                 engine.set_selected(i);
         model_.get_entry()->set_placeholder_text("CLI model ID (default if blank)");
-        effort_.get_entry()->set_placeholder_text("Reasoning effort (optional)");
+        effort_.set_tooltip_text("Thinking level supplied by the selected CLI model");
         info_.set_wrap(true);
         info_.set_max_width_chars(42);
         append(*Gtk::make_managed<Gtk::Label>("Model and thinking level"));
@@ -74,7 +74,9 @@ class CliEditor : public Gtk::Box {
         const bool matching = current && live.value("engine", selected) == selected;
         catalog_ = matching ? status_.value("models", Json::array()) : Json::array();
         model_.remove_all();
+        model_.get_entry()->set_editable(catalog_.empty());
         for (const auto& item : catalog_) model_.append(item.value("id",""));
+        if (!catalog_.empty()) model_.append("");  // Clear the model to use the CLI default.
         model_.get_entry()->set_text(config.value("model", ""));
         levels(config.value("effort",""));
         std::vector<Glib::ustring> labels;
@@ -116,13 +118,24 @@ class CliEditor : public Gtk::Box {
     }
     void levels(const std::string& value) {
         effort_.remove_all();
-        auto id = model_.get_entry_text().raw();
+        effort_.append("CLI default");
+        const auto id = model_.get_entry_text().raw();
+        int selected = 0, count = 0;
+        auto add = [&](const std::string& level) {
+            if (level.empty()) return;
+            effort_.append(level);
+            ++count;
+            if (level == value) selected = count;
+        };
         for (const auto& row : catalog_)
             if (row.value("id","") == id)
                 for (const auto& level : row.value("levels", Json::array()))
-                    if (level.is_string()) effort_.append(level.get<std::string>());
-        effort_.get_entry()->set_text(value);
-        effort_.set_sensitive(!id.empty());
+                    if (level.is_string()) add(level.get<std::string>());
+        // Preserve the stored choice during a temporary disconnect.
+        if (catalog_.empty() && !id.empty() && status_.value("error_code", "") != "effort_unavailable")
+            add(value);
+        effort_.set_active(selected);
+        effort_.set_sensitive(count > 0);
     }
     Json profile() const {
         Json features = Json::object();
@@ -131,7 +144,7 @@ class CliEditor : public Gtk::Box {
                 features[key] = modes_.at(choice->get_selected());
         Json result = {{"engine", engines_.at(engine.get_selected())},
                 {"model", model_.get_entry_text().raw()},
-                {"effort", effort_.get_entry_text().raw()},
+                {"effort", effort_.get_active_row_number() > 0 ? effort_.get_active_text().raw() : ""},
                 {"features", features}, {"approval", policies_.at(approval_.get_selected())}};
         if (result["engine"] == "codex") result["sandbox"] = sandboxes_.at(sandbox_.get_selected());
         return result;

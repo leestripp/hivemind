@@ -10,12 +10,8 @@ using json = nlohmann::json;
  * ReadImageTool - Load a local image so a vision-capable model can see it.
  * Usage: read_image(path, prompt?)
  *
- * The tool loads the image, converts it to a base64 data URI, and returns
- * it in the tool result's "data_uri" field. LLMClient then attaches the
- * image as an "image_url" content part on the next chat request (the
- * format vision APIs such as Kimi K3 / moonshot-v1-*-vision expect), and
- * strips the bulky data URI from the stored history so it does not
- * consume context on subsequent turns.
+ * The supervisor converts the internal data_uri into MCP image content.
+ * Only image metadata and the optional prompt belong in the text part.
  *
  * Format support follows the Kimi vision docs
  * (platform.kimi.ai/docs/guide/use-kimi-vision-model):

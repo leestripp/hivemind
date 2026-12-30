@@ -14,6 +14,12 @@ using hive::voice::Halo;
 using hive::voice::Motion;
 
 static void check_motion() {
+    Motion syllable;
+    syllable.advance(.05f, .9f, 3);
+    assert(syllable.level > .8f);
+    syllable.advance(.10f, 0.f, 3);
+    assert(syllable.level < .21f && syllable.history[3] > .8f);
+
     Motion fast, slow;
     for (int i = 0; i < 60; ++i) fast.advance(1.f / 60, .36f, 3);
     for (int i = 0; i < 20; ++i) slow.advance(1.f / 20, .36f, 3);

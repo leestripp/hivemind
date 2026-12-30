@@ -1,6 +1,6 @@
 // js/main.js — boot + page router. Agents is the default landing page.
 import { $ } from './util.js';
-import { enterAgents, leaveAgents, initAgents } from './pages/agents.js?v=20261230c';
+import { enterAgents, leaveAgents, initAgents } from './pages/agents.js?v=20261230d';
 import { enterSettings, initSettings } from './pages/settings.js?v=20261230c';
 import { enterKeys, initKeys } from './pages/keys.js';
 import { enterTasks, initTasks } from './pages/tasks.js';

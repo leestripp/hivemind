@@ -94,7 +94,9 @@ Example PATCH body
 Supported engines are `codex`, `icarus` and `kimi`. Send the desired profile
 as one object. Omitting `cli` on PATCH preserves it. Empty profiles are invalid.
 Blank `cli.model` means CLI default. An effort requires an
-explicit model. Inspect `cli_status` for profile, capabilities and setup
+explicit model. With a matching live catalog the hub rejects unknown models
+or unsupported levels with HTTP 400 before changing the profile or restarting
+the agent. Inspect `cli_status` for profile, capabilities and setup
 errors. See [feature choices](cli-agents.md#roster-and-context).
 
 Use `POST /api/agents/:id/migrate` with

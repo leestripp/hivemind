@@ -6,9 +6,14 @@ runs on the device. CLI accounts and model execution stay on workers.
 
 ## Per-agent settings
 
+Tap an online agent’s name or avatar to open voice, then tap Chat for text.
+The model and thinking level selectors use the connected CLI’s catalog.
 Tap the gear beside an agent to edit its [CLI profile](cli-agents.md#agent-settings).
 Long-press still opens voice selection. Saving changes only that agent’s CLI
 preferences. Both voice and text show a usage strip. Tap it for details.
+Kimi can show `5h`, `Weekly` and `Monthly`, plus `Code/mo` when the CLI
+reports a separate monthly coding limit. Both strips wrap after two limits
+and expand vertically. The details include reset times when supplied.
 One-time approvals appear on the roster and in the selected conversation.
 
 ## Send, Steer and Stop
@@ -51,26 +56,26 @@ playback cancels the turn and starts a fresh recording. See the
   `GET /api/threads/:id/activity`) is sentence-chunked every 700 ms and
   synthesized on-device by Kokoro-82M/audio.cpp through JNI, with PCM
   playback through AudioTrack. Kokoro's eSpeak-ng phonemizer and data are
-  bundled for fully offline speech. Android platform TextToSpeech
-  `QUEUE_ADD` is the fallback if Kokoro cannot initialize or a chunk
-  fails. The
-  agent therefore starts speaking from its first sentence instead of
-  after the full reply. Chunks are cut
+  bundled for fully offline speech. Speech waits for the local model
+  even on cold start. If a request fails the app reports an error.
+  The agent starts speaking from its first sentence. Chunks are cut
   only at safe sentence boundaries (the still-growing tail is never
   read mid-word). The hub adds voice guidance to the prompt and the app
   sanitizes replies for speech. Text and voice share the same thread.
   Use **Send** for a queued turn or **Steer** for guidance on a live one.
-- **Per-agent voices** — long-press an agent card for the voice picker:
-  single tap samples a voice ("Hi, I'm PA — this is my voice."), double
-  tap selects it for that agent (Prefs `voice_<agentId>`; applied when
-  the session's TtsEngine boots). The picker lists Kokoro's 54 preset
-  voices once the model is ready, plus system-TTS voices as fallback.
+- **Per-agent voices** — long-press an agent card for the 28 English
+  Kokoro voices. Tap to preview and long-press to save for that agent.
+  Unset or obsolete choices use `af_heart`. The preview, agent activity
+  announcements and replies share the same offline audio.cpp queue.
+  See the [device test](../hive-android/README.md#on-device-speech-test).
 - **Voice animation** — a blue halo rests between turns. Cyan particles
   drift inward while listening, violet folds mark transcription, amber
   waves circulate while thinking and mint particles travel outward during
   playback. The inner ring mirrors about 1.4 seconds of recent mic or
-  playback levels. System TTS uses a synthetic envelope when audio levels
-  are unavailable. The animation targets 20 fps at rest, 30 during
+  playback levels. During speech, the ring and particles follow 20 ms
+  windows of Kokoro audio at the AudioTrack playback head. The app keeps
+  the spoken state until the final frame plays. The animation targets
+  20 fps at rest, 30 during
   transcription or thinking and 60 while listening or speaking. Rendering
   pauses in text mode and when the activity pauses. The voice screen holds
   `FLAG_KEEP_SCREEN_ON` for the session.
@@ -155,10 +160,9 @@ retry if Android presents the notification again.
   `reuse_dm:true`; the turn loop advances a `lastMessageId` cursor over
   `messages?after=`; the idle watch resumes from the same cursor, so a
   message is never spoken twice.
-- **Waydroid** — STT and primary Kokoro TTS (including eSpeak-ng) work
+- **Waydroid** — STT and Kokoro TTS (including eSpeak-ng) work
   with the bundled x86_64 libraries and need no GMS/system speech
-  service. Only the platform-TTS
-  fallback needs a system engine, which stock LineageOS images may lack.
+  service.
 - **Accessibility services** — TalkBack (or anything grabbing transient
   audio focus) fights the mic and makes single taps focus-only. adb
   `input tap` bypasses it, so automated taps pass while physical taps

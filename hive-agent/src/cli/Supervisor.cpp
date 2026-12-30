@@ -248,8 +248,7 @@ struct Supervisor::Impl {
                 (engine == "kimi" && opts.profile.value("approval","yolo") == "auto");
             if ((!unrestricted && (name == "execute_bash" || name == "mcp_add" || name == "mcp_enable")) ||
                 name == "secrets_get" || name == "secrets_create" ||
-                ((name == "searxng_search" || name == "web_search") &&
-                 features["web_search"] != "hive") ||
+                (name == "searxng_search" && features["web_search"] != "hive") ||
                 (name == "brain" && features["brain"] != "hive") ||
                 (name.starts_with("browser_") && features["browser"] != "hive") ||
                 ((name.starts_with("secrets_") || name == "browser_fill_secret") &&
@@ -295,13 +294,31 @@ struct Supervisor::Impl {
             if (name.starts_with("mcp_") && !name.starts_with("mcp__"))
                 tools.refresh_mcp_tools();
         }
-        auto text = result.dump(-1, ' ', false, Json::error_handler_t::replace);
         bool error = field(result, "status") == "error" || result.contains("error");
-        if (text.size() > 4000000) {
+        // Only the built-in image reader produces trusted image envelopes.
+        // Keep base64 out of the CLI's text context and count it against the same limit.
+        std::string image, mime;
+        if (!error && name == "read_image") {
+            mime = field(result, "mime_type");
+            auto uri = field(result, "data_uri");
+            const auto prefix = "data:" + mime + ";base64,";
+            if (!mime.starts_with("image/") || !uri.starts_with(prefix) || uri.size() == prefix.size()) {
+                result = {{"error", "Invalid image payload"}};
+                error = true;
+            } else {
+                image = uri.substr(prefix.size());
+                result.erase("data_uri");
+            }
+        }
+        auto text = result.dump(-1, ' ', false, Json::error_handler_t::replace);
+        if (text.size() + image.size() > 4000000) {
             text = "Tool output too large";
             error = true;
         }
-        return {{"isError", error}, {"content", Json::array({{{"type", "text"}, {"text", text}}})}};
+        auto content = Json::array({{{"type", "text"}, {"text", std::move(text)}}});
+        if (!error && !image.empty())
+            content.push_back({{"type", "image"}, {"mimeType", mime}, {"data", std::move(image)}});
+        return {{"isError", error}, {"content", std::move(content)}};
     }
     void listen_local() {
         char path[] = "/tmp/monkeybyte-mcp-XXXXXX";

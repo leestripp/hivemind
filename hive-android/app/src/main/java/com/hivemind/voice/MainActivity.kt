@@ -68,39 +68,14 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         status = findViewById(R.id.statusText)
         list = findViewById(R.id.agentList)
-        tts = TtsEngine(this, onQueueEmpty = { /* nothing to resume */ })
-        // Warm the on-device Kokoro engine at app start (process-wide
-        // singleton): VoiceActivity/picker then get instant local voices;
-        // state announcements on this screen use it too.
-        Thread { tts.initLocal(applicationContext) }.start()
+        tts = TtsEngine(this, onQueueEmpty = {}, onError = { message ->
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+        })
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        list.setOnItemClickListener { _, _, position, _ ->
-            when (val row = adapter?.getItem(position) ?: return@setOnItemClickListener) {
-                is Row.Header -> adapter?.toggle(row.worker)
-                is Row.AgentRow -> {
-                    // Agents on an offline worker can never answer — dead tap.
-                    if (!row.online) return@setOnItemClickListener
-                    startActivity(Intent(this, VoiceActivity::class.java).apply {
-                        putExtra(VoiceActivity.EXTRA_AGENT_ID, row.agent.id)
-                        putExtra(VoiceActivity.EXTRA_AGENT_NAME, row.agent.name)
-                        putExtra(VoiceActivity.EXTRA_AGENT_AVATAR, row.agent.avatar)
-                    })
-                }
-            }
-        }
-        // Long-press a card: per-agent voice picker.
-        list.setOnItemLongClickListener { _, _, position, _ ->
-            val row = adapter?.getItem(position) as? Row.AgentRow
-                ?: return@setOnItemLongClickListener false
-            if (!row.online) return@setOnItemLongClickListener false
-            startActivity(Intent(this, VoicePickerActivity::class.java).apply {
-                putExtra(VoicePickerActivity.EXTRA_AGENT_ID, row.agent.id)
-                putExtra(VoicePickerActivity.EXTRA_AGENT_NAME, row.agent.name)
-            })
-            true
-        }
+        // Each card handles its own gestures alongside its settings button.
+        list.itemsCanFocus = true
     }
 
     override fun onResume() {
@@ -268,6 +243,7 @@ class MainActivity : Activity() {
         private fun headerView(row: Row.Header, convertView: View?, parent: ViewGroup): View {
             val v = convertView ?: LayoutInflater.from(this@MainActivity)
                 .inflate(R.layout.worker_header, parent, false)
+            v.setOnClickListener { toggle(row.worker) }
             val chevron = v.findViewById<TextView>(R.id.workerChevron)
             val name = v.findViewById<TextView>(R.id.workerName)
             val state = v.findViewById<TextView>(R.id.workerState)
@@ -291,6 +267,24 @@ class MainActivity : Activity() {
             val v = convertView ?: LayoutInflater.from(this@MainActivity)
                 .inflate(R.layout.agent_row, parent, false)
             val a = row.agent
+            // ListView may suppress item events when a child can take focus.
+            // Bind both gestures to the current agent on every recycled card.
+            v.isEnabled = row.online
+            v.setOnClickListener {
+                if (row.online) startActivity(Intent(this@MainActivity, VoiceActivity::class.java).apply {
+                    putExtra(VoiceActivity.EXTRA_AGENT_ID, a.id)
+                    putExtra(VoiceActivity.EXTRA_AGENT_NAME, a.name)
+                    putExtra(VoiceActivity.EXTRA_AGENT_AVATAR, a.avatar)
+                })
+            }
+            v.setOnLongClickListener {
+                if (!row.online) return@setOnLongClickListener false
+                startActivity(Intent(this@MainActivity, VoicePickerActivity::class.java).apply {
+                    putExtra(VoicePickerActivity.EXTRA_AGENT_ID, a.id)
+                    putExtra(VoicePickerActivity.EXTRA_AGENT_NAME, a.name)
+                })
+                true
+            }
             v.findViewById<View>(R.id.editAgent).apply {
                 contentDescription = "Edit " + a.name + " settings"
                 setOnClickListener { editProfile(this@MainActivity, api, io, a) { loadAgents() } }

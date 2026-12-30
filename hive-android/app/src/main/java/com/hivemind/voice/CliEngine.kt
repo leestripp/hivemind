@@ -22,3 +22,7 @@ enum class CliEngine(
         else -> false
     }
 }
+
+/** An empty effort delegates to the CLI. Only advertise levels for this model. */
+internal fun thinkingLevels(levels: List<String>?): List<String> =
+    listOf("") + levels.orEmpty().filter { it.isNotBlank() }.distinct()

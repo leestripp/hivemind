@@ -21,7 +21,9 @@ details. Edit the agent to change [settings](cli-agents.md#agent-settings).
   the roster leaves voice closed. When the configured ChimpFlow gateway and API key
   are available, the left sidebar
   switches to the voice session while the DM remains visible on the right.
-  The halo traces recent voice levels on a luminous ring. It drifts blue at
+  The halo traces recent voice levels on a luminous ring. The desktop
+  measures each PipeWire playback buffer before the master gain. Pauses
+  and gaps quiet the ring while playback stays queued. It drifts blue at
   rest, draws cyan particles inward while listening, folds into violet
   during transcription, turns amber while thinking and radiates mint
   while speaking. **Back** restores Agents/Threads without losing the DM.

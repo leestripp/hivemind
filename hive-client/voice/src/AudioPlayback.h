@@ -38,6 +38,10 @@ class AudioPlayback {
     // Called by the PipeWire sink (process callback consumed the last
     // sample of this tag). Not for general use.
     void itemDone(std::uint64_t tag);
+    void meter(std::span<const int16_t> pcm) {
+        level_.store(speechLevel(pcm), std::memory_order_relaxed);
+    }
+    float level() const { return level_.load(std::memory_order_relaxed); }
 
     void setOnTagDone(std::function<void(std::uint64_t)> cb);
 
@@ -68,7 +72,8 @@ class AudioPlayback {
     std::deque<std::uint64_t> done_;  // tags consumed by the sink
     bool clearSink_ = false;          // worker must drop the sink's ring
     std::condition_variable cv_;
-    bool running_ = false;
+    std::atomic<float> level_{0.f};
+    std::atomic<bool> running_{false};
     std::uint64_t generation_ = 0;  // bumped on clear/stop
     std::thread worker_;
 };

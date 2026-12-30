@@ -1,0 +1,15 @@
+# Optional local AerynOS SDK layer. See docs/aerynos-deployment.md for staging.
+ARG HIVE_BASE=localhost/hive-agent:workstation
+FROM ${HIVE_BASE}
+USER root
+COPY android-sdk/ /opt/android-sdk/
+ENV ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk \
+    PATH="/opt/android-sdk/platform-tools:/opt/android-sdk/cmdline-tools/latest/bin:${PATH}"
+# The shared checkout's local.properties points here. No developer home mount.
+RUN mkdir -p /home/daedalus/Android && ln -s /opt/android-sdk /home/daedalus/Android/Sdk
+USER hive
+WORKDIR /workspace
+RUN javac -version && adb version && sdkmanager --version \
+    && test -r "$ANDROID_HOME/platforms/android-35/android.jar" \
+    && test -x "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
+    && test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"

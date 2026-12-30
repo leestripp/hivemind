@@ -25,6 +25,7 @@ class SphereView @JvmOverloads constructor(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
+    var playbackLevel: (() -> Float)? = null
     private var running = false
     private var visibleToUser = false
     private var nextFrame = 0L
@@ -39,6 +40,8 @@ class SphereView @JvmOverloads constructor(
                 if (lastMode != mode || now - nextFrame >= period) nextFrame = now
                 nextFrame += period
                 lastMode = mode
+                if (mode == SphereState.SPEAKING)
+                    renderer.level = playbackLevel?.invoke() ?: 0f
                 requestRender()
             }
             clock.postFrameCallback(this)

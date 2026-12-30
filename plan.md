@@ -19,16 +19,62 @@ This supersedes the earlier dual-runtime rollout. Daedalus is read-only.
    approvals, invalid combinations, queue/recovery and all three CLIs locally.
    No destructive database or home cleanup. Keep production rollout separate.
 
+## 1.5.4 tool audit and release plan
+
+The live Codex agent advertised 56 HiveMind tools in the initial audit.
+Hive verified the workspace, local shell, Second Brain, personal memory,
+skills, roster, schedules, triggers, services, file-share list, MCP list,
+icon read, browser tab list and URL fetch. Thirteen HiveMind calls passed.
+Two search paths failed. Forty-one tools were listed only. The audit did
+not exercise destructive actions or inspect credentials or notifications.
+
+1. Remove the failed HTML search fallback from sources, build and catalog.
+   Its HTTP 202 bot challenge looked like a successful empty search.
+   Route automatic web search to Codex and Kimi natively and Icarus to
+   SearXNG. Keep explicit HiveMind, native and off choices. Test launch,
+   resume and actual tool discovery in all three model-free fixtures.
+   Preserve notes, Second Brain and skill search, and direct URL fetch.
+   Return images as MCP image blocks with separate metadata. Test the
+   decoded image bytes through the supervisor and all three CLI fixtures.
+   Codex Apps search is a separate connector.
+2. Give Hive a dedicated SearXNG login via the hub broker. Preserve the
+   existing HAProxy account, TLS routes and anonymous 401. Verify a real
+   result through Hive before switching her to native search. Keep the
+   grant available for a later explicit provider or engine change.
+3. Include matching Codex helpers, CMake, Ninja, native development
+   libraries, npm, FFmpeg, Java and an Android SDK/NDK in the AerynOS
+   workstation image. Use Gradle Wrapper. Never copy accounts, Android
+   signing keys or ADB credentials. Verify actual builds in scratch space.
+4. Verify the installed phone and GTK client. Check normal taps, settings,
+   model-provided effort levels, all Kimi usage windows, bundled Kokoro
+   speech, playback position, interruption and the rendered halo.
+5. Build and test, commit and push an annotated `1.5.4` tag. Upgrade the
+   affected runtime on AerynOS with an idle check and rollback image.
+   Preserve the workspace, home and CLI session. Verify the resumed agent,
+   active tools, networking, GPU, display, sound and shared hub services.
+   Do not install a worker on the droplet.
+
 ## Verification record
 
-- The local CTest suite passed 113 tests. The opt-in Podman host-port
-  check was skipped. GTK profile round trips and messaging passed.
-- All three installed CLIs ran against loopback model fixtures. The hub
-  applied each edited profile, then the supervisor resumed the original
-  session. Synthetic requests exercised accept, deny and stale replies.
-- Six Android unit tests, debug assembly, lint and four web tests passed.
-- Interrupted pre-v2 deliveries are flagged for review. Existing databases
-  and logins are retained. Rollout and on-device testing remain separate.
+- Removed DuckDuckGo and its build inputs. The old scraper returned an
+  empty list when presented with a bot challenge. The dedicated SearXNG
+  login returned 55 results in a direct test and Hive confirmed three
+  through the broker. Anonymous search still requires authentication.
+- The candidate workstation built and passed the desktop audio and halo
+  tests and linked the Android ARM64 renderer. SDK staging is limited
+  to build components and licenses.
+
+- A live phone request exposed the missing Codex tool host. After repair
+  Hive updated `/workspace/index.md`. Matching hashes confirmed the write
+  on the host and container. A separate thread verified brain search and
+  read by ID. Neither check sets a new ownership boundary.
+- Phone checks covered name and avatar taps, long press, settings, chat,
+  three and four Kimi limits, two Kokoro voices, pause, interruption and
+  a real voice-screen playback. The normalized ring radius range rose
+  from 6.83 to 18.88 using the same phrase. GTK tests covered pointer
+  behavior, Back, message routing and a metered PipeWire test.
+- The earlier CLI migration retained logins, preserved existing databases
+  and flagged interrupted pre-v2 deliveries for review.
 
 # Live agent stats for desktop and Android
 
@@ -133,8 +179,12 @@ A saved conversation answers “what were we doing?” Personal notes answer “
 CLI engines own model calls, compaction, native history and tool iteration.
 HiveMind owns communication, attachments, addressed shares, routines and
 triggers. The roster stores feature preferences under `cli.features`.
-All six switches default to `auto`, currently resolved to `hive`. Each
-supports `off`. Native options vary by engine.
+All six switches default to `auto`. Web search uses the native provider
+on Codex and Kimi Code, and HiveMind SearXNG on Icarus. The remaining
+switches default to `hive`. Each supports `off`. Explicit overrides win.
+Keep `web_fetch`, brain search and skill discovery independent of web
+search. Test the actual tool catalog on launch and resume. HiveMind
+offers only `searxng_search` when it supplies the web search provider.
 
 | Integration | Native override |
 |---|---|

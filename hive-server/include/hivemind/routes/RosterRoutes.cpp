@@ -118,6 +118,31 @@ json status_json_of(const ThreadMessage& m) {
 
 } // namespace
 
+// Validate before persisting a change or disrupting the running supervisor.
+// Catalogs belong to a specific worker and engine. During first setup the
+// native CLI still validates the model once that engine has connected.
+static void validate_model_selection(const json& cli, const json& status,
+                                     const std::string& worker) {
+    const auto model = cli.value("model", "");
+    if (model.empty()) return;
+    const auto effort = cli.value("effort", "");
+    if (status.value("worker", "") == worker &&
+        status.contains("profile") && status.at("profile").is_object() &&
+        status.at("profile").value("engine", "") == cli.value("engine", "") &&
+        status.contains("models") && status.at("models").is_array() && !status.at("models").empty()) {
+        for (const auto& item : status.at("models")) {
+            if (!item.is_object() || item.value("id", "") != model) continue;
+            if (!effort.empty() && (!item.contains("levels") ||
+                !hivemind::cli::supported(item.at("levels"), effort)))
+                throw std::invalid_argument("Choose a thinking level offered by the selected CLI model");
+            return;
+        }
+        throw std::invalid_argument("Choose a model offered by the selected CLI");
+    }
+    if (effort.find(' ') != std::string::npos)
+        throw std::invalid_argument("Expected a CLI thinking level ID");
+}
+
 // v2: an agent MUST be placed on an ENROLLED hive-worker. There is no
 // hub-local execution anymore -- "local" (or any never-enrolled name)
 // creates a zombie that never spawns and never errors (user hit this
@@ -344,6 +369,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             }
             try {
                 auto cli = hivemind::cli::profile(body.value("cli", json{{"engine","codex"}}));
+                validate_model_selection(cli, json::object(), "");
                 if (hub.worker_online(worker) && !hub.supports_cli(worker, cli))
                     throw std::invalid_argument("worker must be online with CLI protocol v2");
                 auto a = agents.create_agent(name, role, ws,
@@ -520,6 +546,8 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             try {
                 auto cli = hivemind::cli::profile(body.value("cli", existing->cli));
                 const auto worker = pw.empty() ? existing->worker : pw;
+                if (body.contains("cli") && cli != existing->cli)
+                    validate_model_selection(cli, hub.cli_status(existing->id), worker);
                 if (hub.worker_online(worker) && (cli != existing->cli || worker != existing->worker)
                     && !hub.supports_cli(worker, cli))
                     throw std::invalid_argument("worker must be online with CLI protocol v2");

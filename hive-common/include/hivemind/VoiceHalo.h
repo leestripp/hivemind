@@ -22,11 +22,14 @@ struct Motion {
     void advance(float dt, float target, int state) {
         dt = std::clamp(dt, 0.f, .1f);
         if (!std::isfinite(target) || (state != 1 && state != 3)) target = 0;
-        target = std::sqrt(std::clamp(target,0.f,1.f));
+        // Preserve syllable gaps. A square root raised the noise floor
+        // and a long release blurred consecutive words into one pulse.
+        target = std::clamp(target, 0.f, 1.f);
+        target *= 1.7f - .7f * target;
         float fade = 1.f - std::exp(-dt * 6.5f);
         for (int i = 0; i < 4; ++i)
             weights[i] += ((state == i + 1 ? 1.f : 0.f) - weights[i]) * fade;
-        level += (target - level) * (1.f - std::exp(-dt * (target > level ? 25.f : 6.f)));
+        level += (target - level) * (1.f - std::exp(-dt * (target > level ? 46.f : 15.f)));
         // Time-continuous drift, even after a long idle or a state change.
         time += dt;
         phase += dt * (.34f + .26f*weights[0] + .68f*weights[1] + .4f*weights[2]
@@ -118,7 +121,8 @@ void main(){
     radius+=.063*sin(2.*theta+band*2.35-p)+.067*band*cos(3.*theta+1.29*p);
     radius+=.023*sin(4.*theta+band*2.9+1.9*p);
     radius+=think*(.083*sweep+.035*shape)+process*(.065*shape+.042*pulse);
-    radius+=amp*(.049+.051*sin(7.*theta-3.*p+band)+.026*sin(11.*theta+2.2*p));
+    // Make the whole silhouette kick out with the current vowel.
+    radius+=amp*(.115+.055*sin(7.*theta-3.*p+band)+.036*sin(11.*theta+2.2*p));
     float tone=.5+.5*cos(2.*theta+p+band*1.4);
     vec3 col=mix(tint,accent,tone*.87);
     float depth=.62+.38*z;
@@ -132,13 +136,13 @@ void main(){
         float trail=mix(.12*band, .44*band, s);
         float age=1.-abs(2.*flight-1.);
         radius+=trail + (speak-listen)*(.22*(flight-.5)) + .028*sin(t*2.+id*47.);
-        radius+=amp*.12*band;
+        radius+=amp*(.11*band+.065*sin(113.*id+theta));
         float fade=smoothstep(.19,.39,radius);
         float sparkle=.6+.4*sin(t*(1.7+2.*s)+id*97.);
         float gold=step(.915,id);
         col=mix(col,vec3(1.,.61,.16),gold);
         intensity=(.4+sparkle*.85+amp*.55+think*sweep)*smoothstep(0.,.4,age)*fade;
-        gl_PointSize=clamp((.007+.017*sq(s)+.011*gold)*dims.z*(.8+.43*sparkle),2.,28.);
+        gl_PointSize=clamp((.007+.017*sq(s)+.011*gold)*dims.z*(.8+.43*sparkle+.32*amp),2.,28.);
     }else if(inner){
         // Actual recent speech: two mirrored paths, drawn from the newest
         // sample at the top towards the oldest at the bottom.
@@ -146,13 +150,16 @@ void main(){
         float index=clamp(age*45.+1.-dims.w,0.,46.99);
         int i=int(index);
         float sampleLevel=mix(audio[i],audio[i+1],fract(index))*(1.-smoothstep(.76,1.,age));
-        float wave=sampleLevel*(.085+.041*sin(30.*theta+2.*band)+.014*cos(48.*theta));
+        // The white stroke expands immediately. The ripples carry the
+        // shape of the last syllables around the ring after each attack.
+        float wave=sampleLevel*(.067+.055*sin(24.*theta+2.*band)+.023*cos(44.*theta));
         radius=.353+.013*sin(3.*theta+2.*p)+.009*sin(6.*theta-1.6*p);
+        radius+=amp*(.102+.028*sin(8.*theta-1.7*p));
         radius+=band*(.009+.019*amp)+wave*reactivity*(1.+.5*band);
         radius+=.033*process*shape+think*(.043*sweep+.012*shape);
         col=mix(tint,vec3(.91,.99,1.),.78-.52*abs(band));
         intensity=(1.-.63*abs(band))*(.78+.21*pulse+.47*amp+.38*sweep);
-        width=max(.0048,1.76/dims.z);
+        width=max(.0048,1.76/dims.z)*(1.+.54*amp);
         if(abs(band)<.1) intensity*=1.85;
         if(band>1.5){
             radius-=band*(.009+.019*amp+.5*wave*reactivity);

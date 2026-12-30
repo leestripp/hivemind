@@ -16,7 +16,7 @@
 //   HIVE_SECRET_SEARXNG_PASS (required — descriptive error when absent)
 //
 // The parser is separate from the network call so it can be unit-tested
-// against canned JSON. Mirrors the WebSearch (DuckDuckGo) split.
+// against canned JSON.
 class SearxngSearch {
 public:
     struct Result {

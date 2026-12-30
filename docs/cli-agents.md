@@ -26,8 +26,10 @@ tools, compaction and model history. The hub stores the visible transcript.
    For an image with all three engines, run the following from the repository
    root after building. The staging script validates versions and copies only
    executables. It accepts explicit paths via `--codex`, `--kimi` and `--icarus`.
-   To package just one engine, stage that standalone executable under its
-   engine name in `hive-server/data/cli-bin/`. Never put profiles there.
+   Keep `codex-code-mode-host` next to the matching `codex` executable.
+   Codex also ships `rg` for search. The staging script includes both.
+   Without its host, Codex can chat but fails to run workspace commands.
+   Never put profiles in `hive-server/data/cli-bin/`.
 
    ```sh
    python3 hive-server/deploy/stage-agent-clis.py
@@ -75,7 +77,9 @@ cancellation routes. Startup acceptance and readiness are separate events.
 On desktop, right-click a teammate and choose **Edit agent**. On Android tap
 the gear on its roster row. On the web use **Agents → Edit**. Select an engine
 and choose a model and thinking level. Blank fields use native defaults.
-The current CLI reports model IDs and available levels after startup. For
+The current CLI reports model IDs and available levels after startup.
+The editors list only levels for the selected model. The hub checks
+changes against the matching worker and engine catalog before saving. For
 a new engine use the defaults or enter an ID, then reopen settings once ready.
 
 | CLI | `approval` values | `sandbox` values |
@@ -118,8 +122,10 @@ take effect between turns.
 ```
 
 The hub validates [profile fields](../hive-common/include/hivemind/CliProfile.h).
-All six features accept `auto`, `hive` or `off`. Auto currently selects
-HiveMind. The table shows which features also accept `native`.
+All six features accept `auto`, `hive` or `off`. For web search, `auto`
+uses the CLI provider on Codex and Kimi Code, and HiveMind SearXNG on
+Icarus. The other five features default to HiveMind. Explicit choices
+override these defaults. The table shows where `native` is supported.
 
 | `cli.features` key | Purpose | Native option |
 |---|---|---|
@@ -129,6 +135,13 @@ HiveMind. The table shows which features also accept `native`.
 | `skills` | [Skill discovery and loading](skills.md) | All three |
 | `browser` | Browser tools | None |
 | `secrets` | Granted credential operations | None |
+
+`web_search` is a profile setting. Its `hive` option exposes only
+`searxng_search` and requires a broker login named `searxng` granted to
+that agent. Native mode leaves the CLI's own search settings in effect.
+Neither native nor off exposes the HiveMind search tool. Fetching a known
+URL with `web_fetch`, Second Brain queries and skill searches remain
+independent. Third-party connectors may offer their own search tools.
 
 Off removes the selected HiveMind integration. Native history, CLI
 instruction discovery, file access and shell permissions remain separate.

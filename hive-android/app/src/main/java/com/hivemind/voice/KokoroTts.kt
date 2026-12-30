@@ -10,8 +10,7 @@ import java.io.File
  * [synthesize] runs offline per text chunk and returns 24 kHz mono
  * float PCM. Everything native is serialized inside the JNI layer.
  *
- * Falls back gracefully: [ready] false (model missing / load failed)
- * means callers use the Android system TTS path instead.
+ * Load and synthesis failures are reported to the client.
  */
 object KokoroTts {
 
@@ -30,6 +29,11 @@ object KokoroTts {
         "am_michael", "am_onyx", "am_puck", "am_santa",
         "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
         "bm_daniel", "bm_fable", "bm_george", "bm_lewis")
+
+    const val DEFAULT_VOICE = "af_heart"
+
+    fun resolveVoice(name: String?): String =
+        name?.takeIf { it in VOICES } ?: DEFAULT_VOICE
 
     @Volatile var ready = false
         private set
@@ -69,17 +73,17 @@ object KokoroTts {
             }
             ready
         } catch (e: Throwable) {
-            Log.e(TAG, "init failed — system TTS fallback stays", e)
+            Log.e(TAG, "Kokoro initialization failed", e)
             false
         }
     }
 
-    /** Blocking synthesis. Null = failure (caller falls back). */
+    /** Blocking synthesis. Null indicates failure. */
     fun synthesize(text: String, voiceId: String): FloatArray? {
         if (!ready) return null
         return try {
             val t0 = System.currentTimeMillis()
-            val pcm = nativeSynthesize(text, voiceId)
+            val pcm = nativeSynthesize(text, resolveVoice(voiceId))
             if (pcm != null) {
                 val ms = System.currentTimeMillis() - t0
                 Log.d(TAG, "synth ${text.length} chars → " +

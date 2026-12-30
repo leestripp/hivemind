@@ -16,27 +16,21 @@ import kotlin.math.sqrt
 /**
  * Queued float-PCM player for KokoroTts output (AudioTrack, 24 kHz
  * mono float). One writer thread drains the queue; [pause] is a TRUE
- * hold — AudioTrack.pause() freezes mid-word and [resume] continues
- * exactly where it stopped (the desktop push-to-talk semantics the
- * system-TTS path can only approximate by re-queueing sentences).
- *
- * [onChunkPlayed] fires as each enqueued chunk finishes PLAYING (not
- * when enqueued) — TtsEngine's outstanding accounting hangs off it.
+ * hold that keeps the playback position during push-to-talk.
  */
 class PcmPlayer(
     context: Context,
     private val sampleRate: Int,
-    private val onChunkPlayed: (counted: Boolean) -> Unit,
     private val onLevel: (Float) -> Unit,
 ) {
-    private data class Item(val pcm: FloatArray?, val counted: Boolean)
+    private data class Item(val pcm: FloatArray, val generation: Int, val done: (Boolean) -> Unit)
     /** ArrayBlockingQueue rejects NULL elements (offer → NPE — the
      *  2026-10-14 destroy crash): poison is an explicit sentinel Item. */
-    private val poison = Item(null, counted = false)
+    private val poison = Item(FloatArray(0), -1) {}
     private val queue = ArrayBlockingQueue<Item>(64)
     /** Bumped by [stop]: the chunk mid-write when a stop lands must
      *  abort (else audio continues past the interrupt and its
-     *  onChunkPlayed decrements an already-zeroed count). */
+     *  completion decrements an already-zeroed count). */
     private val writeGen = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var running = true
     @Volatile var paused = false
@@ -58,15 +52,7 @@ class PcmPlayer(
         }
     }
 
-    private val writer = Thread {
-        while (running) {
-            val item = try { queue.take() } catch (_: InterruptedException) { null } ?: break
-            if (item === poison) break
-            val g = writeGen.get()
-            item.pcm?.let { writeChunk(it, g) }
-            if (g == writeGen.get()) onChunkPlayed(item.counted)
-        }
-    }.apply { name = "hive-pcm"; start() }
+    private val writer = Thread({ pump() }, "hive-pcm")
 
     init {
         val minBuf = AudioTrack.getMinBufferSize(
@@ -79,7 +65,7 @@ class PcmPlayer(
                 .setSampleRate(sampleRate)
                 .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
-            maxOf(minBuf, sampleRate),   // ~1s
+            maxOf(minBuf, sampleRate),   // 250 ms of mono float PCM
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE)
         track.play()
@@ -90,6 +76,7 @@ class PcmPlayer(
         else
             @Suppress("DEPRECATION") appContext.registerReceiver(volumeReceiver, filter)
         volumeReceiverRegistered = true
+        writer.start()
     }
 
     /** Extra low-volume headroom, separate from Android's device attenuation.
@@ -108,18 +95,15 @@ class PcmPlayer(
         }
     }
 
-    /** [counted]=false for picker previews — their completion must not
-     *  touch TtsEngine's outstanding accounting. */
-    fun enqueue(pcm: FloatArray, counted: Boolean = true) {
-        if (running) queue.offer(Item(pcm, counted))
-    }
+    fun enqueue(pcm: FloatArray, done: (Boolean) -> Unit): Boolean =
+        running && queue.offer(Item(pcm, writeGen.get(), done))
 
     /** Hold/resume — position kept, nothing lost. */
-    fun pause()  { if (!paused) { paused = true; runCatching { track.pause() } } }
+    fun pause()  { if (!paused) { paused = true; onLevel(0f); runCatching { track.pause() } } }
     fun resume() { if (paused)  { paused = false; runCatching { track.play() } } }
 
     /** Drop everything queued + playing (user interrupt). */
-    fun stop() {
+    @Synchronized fun stop() {
         writeGen.incrementAndGet()   // abort the mid-write chunk
         queue.clear()
         paused = false               // unpause FIRST or the writer waits
@@ -144,24 +128,89 @@ class PcmPlayer(
         runCatching { track.stop(); track.release() }
     }
 
-    private fun writeChunk(pcm: FloatArray, gen: Int) {
-        playing = true
-        var off = 0
-        // Level metering slice: report RMS per ~100ms window while writing.
-        val win = sampleRate / 10
-        while (off < pcm.size && running && gen == writeGen.get()) {
-            while (paused && running && gen == writeGen.get()) Thread.sleep(20)
-            if (!running || gen != writeGen.get()) break
-            val n = minOf(win, pcm.size - off)
-            var sum = 0.0
-            for (i in off until off + n) { val s = pcm[i]; sum += s * s }
-            onLevel(kotlin.math.sqrt(sum / n).toFloat().coerceAtMost(1f))
-            val w = track.write(pcm, off, n, AudioTrack.WRITE_BLOCKING)
-            if (w <= 0) { Log.w(TAG, "track.write returned $w"); break }
-            off += w
+    /** Keep the sink fed without blocking the meter. Only the playback head
+     *  determines the visible syllable and when an utterance is finished.
+     *  Track positions use wrapping frame counts, reset to zero on flush. */
+    private fun pump() {
+        val pending = ArrayDeque<Item>()
+        var start = 0
+        var gen = writeGen.get()
+        var writing: Item? = null
+        var offset = 0
+        var lastHead = 0
+        var stalled = 0
+        while (running) {
+            if (gen != writeGen.get()) {
+                pending.clear()
+                writing = null
+                start = 0
+                gen = writeGen.get()
+                stalled = 0
+            }
+            if (writing == null) {
+                val next = if (pending.isEmpty()) queue.take() else queue.poll()
+                if (next === poison) break
+                if (next != null && next.generation == writeGen.get()) {
+                    if (gen != next.generation) {
+                        pending.clear()
+                        start = 0
+                        gen = next.generation
+                    }
+                    pending.addLast(next)
+                    writing = next
+                    offset = 0
+                    stalled = 0
+                }
+            }
+            if (pending.isEmpty()) continue
+            if (paused) { Thread.sleep(16); continue }
+
+            val item = writing
+            if (item != null) {
+                // Serialize with stop/flush so an interrupted write cannot
+                // insert stale PCM into the next generation.
+                val n = synchronized(this) {
+                    if (gen != writeGen.get()) 0 else track.write(
+                        item.pcm, offset, item.pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+                }
+                if (n < 0) {
+                    Log.w(TAG, "AudioTrack write failed ($n)")
+                    stalled = 500
+                } else {
+                    offset += n
+                    if (offset == item.pcm.size) writing = null
+                }
+            }
+            val head = track.playbackHeadPosition
+            if (gen != writeGen.get()) continue
+            if (head == lastHead) stalled++ else if (stalled < 500) stalled = 0
+            lastHead = head
+            if (stalled >= 500) {
+                Log.w(TAG, "AudioTrack did not drain")
+                synchronized(this) {
+                    if (gen == writeGen.get()) {
+                        track.pause()
+                        track.flush()
+                        track.play()
+                        pending.forEach { it.done(false) }
+                        pending.clear()
+                        writing = null
+                        start = 0
+                        stalled = 0
+                    }
+                }
+            }
+            while (pending.isNotEmpty() && head - start >= pending.first().pcm.size) {
+                val played = pending.removeFirst()
+                start += played.pcm.size
+                played.done(true)
+            }
+            playing = pending.isNotEmpty()
+            val current = pending.firstOrNull()
+            onLevel(if (current == null || paused || gen != writeGen.get()) 0f
+                else speechLevel(current.pcm, head - start, sampleRate))
+            if (playing) Thread.sleep(12)
         }
-        playing = queue.isNotEmpty()
-        if (!playing) onLevel(0f)
     }
 
     companion object {
@@ -177,4 +226,14 @@ class PcmPlayer(
 internal fun playbackGainForVolume(index: Int, maxIndex: Int): Float {
     if (index <= 0 || maxIndex <= 0) return 0f
     return sqrt(index.toFloat() / maxIndex).coerceIn(0f, 1f)
+}
+
+/** A 20 ms speech window, calibrated to Kokoro's normalized 0.09 RMS. */
+internal fun speechLevel(pcm: FloatArray, frame: Int, sampleRate: Int): Float {
+    if (frame !in pcm.indices) return 0f
+    val end = minOf(pcm.size, frame + maxOf(1, sampleRate / 50))
+    var energy = 0.0
+    for (i in frame until end) energy += pcm[i] * pcm[i]
+    val rms = sqrt(energy / (end - frame)).toFloat()
+    return ((rms - 0.004f) * 6.8f).coerceIn(0f, 1f)
 }

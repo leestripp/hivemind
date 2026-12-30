@@ -118,3 +118,10 @@ TEST_CASE("master volume scales samples and mute only changes gain", "[audio]") 
     hv::setMasterVolume(2.0f);
     REQUIRE(hv::masterGain() == 1.0f);
 }
+
+TEST_CASE("speech meter follows the PCM delivered to the sink", "[audio]") {
+    REQUIRE(hv::speechLevel({}) == 0.f);
+    REQUIRE(hv::speechLevel(hv::Pcm16(480, 60)) == 0.f);
+    REQUIRE(hv::speechLevel(hv::Pcm16(480, -4400)) > .85f);
+    REQUIRE(hv::speechLevel(hv::Pcm16(480, 32767)) == 1.f);
+}

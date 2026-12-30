@@ -3,7 +3,7 @@
 import { API } from '../api.js';
 import { $, esc } from '../util.js';
 import { avatarSrc } from '../avatars.js';
-import { openAgentModal } from '../agent-modal.js?v=20261230c';
+import { openAgentModal } from '../agent-modal.js?v=20261230d';
 import { openMigrationModal } from '../migration-modal.js?v=20261230c';
 
 function fmtDate(iso) {

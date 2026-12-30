@@ -57,8 +57,8 @@ class TtsEngine {
     // Synthesis runs on the TTS worker, never on the caller's UI thread.
     void preview(const std::string& text, const std::string& voice);
 
-    // Animated 0..1 envelope for the sphere while the agent talks.
-    float level(float nowSec) const;
+    // Measured 0..1 envelope for the sphere while the agent talks.
+    float level() const;
 
     int outstanding() const { return outstanding_; }
     bool speaking() const { return speaking_; }

@@ -18,6 +18,14 @@ std::atomic<float> g_master_volume{1.0f};
 std::atomic<bool> g_master_muted{false};
 }  // namespace
 
+float speechLevel(std::span<const int16_t> samples) noexcept {
+    if (samples.empty()) return 0.f;
+    double energy = 0;
+    for (const auto sample : samples) energy += double(sample) * sample;
+    const float rms = static_cast<float>(std::sqrt(energy / samples.size())) / 32768.f;
+    return std::clamp((rms - .004f) * 6.8f, 0.f, 1.f);
+}
+
 void setMasterVolume(float volume) noexcept {
     if (!std::isfinite(volume)) return;
     g_master_volume.store(std::clamp(volume, 0.0f, 1.0f),

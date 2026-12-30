@@ -15,6 +15,9 @@ inline constexpr int kChannels = 1;
 
 using Pcm16 = std::vector<int16_t>;
 
+// Speech envelope before output gain, scaled to normalized TTS levels.
+float speechLevel(std::span<const int16_t> samples) noexcept;
+
 // Per-utterance loudness normalization. The TTS catalog voices sit
 // ±3 dB+ apart (measured -25.3..-19.1 dBFS RMS on one sentence), so
 // every utterance is gained to a common RMS target, with the gain

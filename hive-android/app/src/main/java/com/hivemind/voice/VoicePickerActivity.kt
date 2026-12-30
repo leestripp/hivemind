@@ -17,15 +17,7 @@ import android.widget.TextView
  *   single tap → sample the voice ("Hi, I'm PA — this is my voice.")
  *   long-press → select it for that agent (Prefs; applied in sessions)
  *
- * Long-press IS the select gesture (user's call after trying both):
- * unambiguous next to sampling, and the same gesture that opens the
- * picker from the roster. Framework item listeners, NOT per-row
- * GestureDetectors: the per-row detector taps silently failed to reach
- * the handler on the test device (Moto G, Android 15) while
- * OnItemClick/OnItemLongClick delivery works everywhere — and they
- * give accessibility + scroll behaviour for free.
- *
- * English embedded voices only (offline, quality 400).
+ * Lists only the English voices included in the Kokoro model.
  */
 class VoicePickerActivity : Activity() {
 
@@ -40,7 +32,7 @@ class VoicePickerActivity : Activity() {
     private lateinit var list: ListView
     private var agentId = ""
     private var agentName = ""
-    private var options: List<TtsEngine.VoiceOption> = emptyList()
+    private var options: List<VoiceOption> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,28 +44,17 @@ class VoicePickerActivity : Activity() {
         status = findViewById(R.id.statusText)
         list = findViewById(R.id.voiceList)
 
-        tts = TtsEngine(this, onQueueEmpty = {}, onReady = {
-            ui.post { populate() }
-        }, onInitFailed = {
-            status.text = "No text-to-speech engine on this device"
-        })
-        // Load the Kokoro model too: when ready, the picker lists
-        // the desktop voices instead of the OS engine's.
-        Thread {
-            tts.initLocal(applicationContext)
-            ui.post { populate() }
-        }.start()
-        status.text = "Loading voices…"
+        status.text = "Loading Kokoro voices…"
+        tts = TtsEngine(this, onQueueEmpty = {}, onError = { status.text = it },
+            onReady = { populate() })
     }
 
+    private data class VoiceOption(val name: String, val label: String)
+
     private fun populate() {
-        options = if (KokoroTts.ready)
-            KokoroTts.VOICES.map { v ->
-                TtsEngine.VoiceOption(v, v.replace('_', ' ')
-                    .split(' ').joinToString(" ") { it.replaceFirstChar(Char::uppercase) })
-            }
-        else
-            tts.englishVoiceOptions()
+        options = KokoroTts.VOICES.map { v ->
+            VoiceOption(v, v.split('_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) })
+        }
         list.adapter = VoiceAdapter()
         list.setOnItemClickListener { _, _, pos, _ ->
             if (pos in options.indices) sample(options[pos])
@@ -82,10 +63,10 @@ class VoicePickerActivity : Activity() {
             if (pos in options.indices) select(options[pos])
             true
         }
-        status.text = "${options.size} voices — tap to sample, long-press to select"
+        status.text = "${options.size} Kokoro voices — tap to sample, long-press to select"
     }
 
-    private fun select(opt: TtsEngine.VoiceOption) {
+    private fun select(opt: VoiceOption) {
         android.util.Log.i("HivePicker", "SELECT ${opt.name} for $agentName")
         Prefs.setVoice(this, agentId, opt.name)
         status.text = "✓ ${opt.label} — voice set for $agentName"
@@ -97,26 +78,14 @@ class VoicePickerActivity : Activity() {
 
 
 
-    private fun sample(opt: TtsEngine.VoiceOption) {
-        if (KokoroTts.ready) {
-            tts.applyVoice(opt.name)
-            status.text = "Sampling ${opt.label}…"
-            ui.postDelayed(
-                { tts.preview("Hi, I'm $agentName — this is my voice.") }, 250)
-            return
-        }
-        tts.setVoiceByName(opt.name)
+    private fun sample(opt: VoiceOption) {
+        tts.stop()
+        tts.applyVoice(opt.name)
         status.text = "Sampling ${opt.label}…"
-        // setVoice() races an immediately-queued speak(): the engine
-        // resets its synthesis pipeline for the voice change and can
-        // DROP the utterance silently (documented Android issue class).
-        // A beat of delay lets the voice change land first.
-        ui.postDelayed(
-            { tts.preview("Hi, I'm $agentName — this is my voice.") }, 250)
+        tts.speakQueued("Hi, I'm $agentName — this is my voice.")
     }
 
     private inner class VoiceAdapter : BaseAdapter() {
-        // Taps are handled via GestureDetector (single=sample, double=
         override fun getCount() = options.size
         override fun getItem(position: Int) = options[position]
         override fun getItemId(position: Int) = position.toLong()
@@ -128,13 +97,14 @@ class VoicePickerActivity : Activity() {
             v.findViewById<TextView>(R.id.voiceLabel).text = opt.label
             // Current selection marker.
             v.findViewById<TextView>(R.id.voiceCheck).visibility =
-                if (opt.name == Prefs.voiceFor(this@VoicePickerActivity, agentId))
+                if (opt.name == KokoroTts.resolveVoice(Prefs.voiceFor(this@VoicePickerActivity, agentId)))
                     View.VISIBLE else View.GONE
             return v
         }
     }
 
     override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
         tts.destroy()
         super.onDestroy()
     }

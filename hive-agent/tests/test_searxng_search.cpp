@@ -41,7 +41,7 @@ const char* kBody = R"JSON({
       "url": "https://example.org/one",
       "title": "First Result",
       "content": "Snippet one.",
-      "engine": "duckduckgo"
+      "engine": "example"
     },
     {
       "url": "https://example.org/two",

@@ -2,14 +2,12 @@
  * @file test_read_image_tool.cpp
  * @brief Tests for the core read_image tool (§READ-IMAGE-CORE, 2026-08-10).
  *
- * The tool loads a local image and returns a base64 data URI in the
- * result's "data_uri" field; LLMClient attaches it to the next chat
- * request as an image_url content part (Kimi/OpenAI vision format) and
- * strips the payload from stored history.
+ * The supervisor converts the internal data_uri into MCP image content.
+ * Only image metadata and the optional prompt belong in the text part.
  *
  * Format rules (platform.kimi.ai/docs/guide/use-kimi-vision-model):
- *   png            -> libpng decode + downscale to <=512px longest edge
- *   jpeg/gif/bmp/webp -> raw base64 passthrough (2MB cap)
+ *   png / jpeg     -> libpng decode + downscale to <=512px longest edge
+ *   gif/bmp/webp -> raw base64 passthrough (2MB cap)
  *   svg            -> rejected (Kimi refuses SVG image parts)
  */
 

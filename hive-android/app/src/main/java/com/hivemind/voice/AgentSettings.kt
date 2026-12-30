@@ -4,8 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.view.View
 import android.widget.*
-import android.text.Editable
-import android.text.TextWatcher
+import android.text.InputType
 import java.util.concurrent.Executor
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,35 +48,56 @@ fun editProfile(activity: Activity, api: ApiClient, io: Executor,
             val row = catalog!!.getJSONObject(i)
             models[row.getString("id")] = row.optJSONArray("levels").strings()
         }
-        fun field(title: String, value: String) = AutoCompleteTextView(this).also { box ->
-            label(title)
-            box.hint = "CLI default"
-            box.setSingleLine()
-            box.setText(value, false)
-            box.setOnClickListener { box.showDropDown() }
-            box.setOnFocusChangeListener { _, focus -> if (focus) box.showDropDown() }
-            form.addView(box)
-        }
-        fun AutoCompleteTextView.options(values: List<String>) {
-            setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, values))
-        }
-        val model = field("Model", saved.optString("model"))
-        model.options(models.keys.toList())
-        val effort = field("Thinking level", saved.optString("effort"))
-        fun updateLevels() {
-            effort.isEnabled = model.text.isNotBlank()
-            effort.options(models[model.text.toString().trim()].orEmpty())
-        }
-        updateLevels()
-        model.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                effort.setText("", false)
-                updateLevels()
+        val savedModel = saved.optString("model")
+        val savedEffort = saved.optString("effort")
+        val readModel: () -> String
+        val readEffort: () -> String
+        if (models.isNotEmpty()) {
+            val ids = listOf("") + models.keys
+            val model = choice("Model", listOf("CLI default") + models.keys, ids.indexOf(savedModel))
+            val effort = choice("Thinking level", listOf("CLI default"), 0)
+            var activeModel: String? = null
+            var levels = emptyList<String>()
+            fun updateLevels() {
+                val id = ids[model.selectedItemPosition]
+                if (id == activeModel) return
+                val initial = activeModel == null && id == savedModel
+                activeModel = id
+                levels = thinkingLevels(models[id])
+                val labels = listOf("CLI default") + levels.drop(1)
+                effort.adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, labels)
+                effort.setSelection(if (initial) levels.indexOf(savedEffort).coerceAtLeast(0) else 0)
+                effort.isEnabled = levels.size > 1
             }
-        })
-        if (models.isEmpty()) label("Use the CLI default or enter a model ID. Choices appear after the agent connects.")
+            updateLevels()
+            model.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) =
+                    updateLevels()
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+            readModel = { ids[model.selectedItemPosition] }
+            readEffort = {
+                updateLevels()
+                levels.getOrElse(effort.selectedItemPosition) { "" }
+            }
+        } else {
+            label("Model")
+            val model = EditText(this).apply {
+                hint = "CLI default"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                setSingleLine()
+                setText(savedModel)
+            }
+            form.addView(model)
+            label("Model and thinking level choices appear when the CLI connects.")
+            readModel = { model.text.toString().trim() }
+            // Preserve an offline profile on unrelated edits. Recover invalid
+            // settings with the CLI default until the catalog is available.
+            readEffort = {
+                if (readModel() == savedModel && agent.cliStatus.optString("error_code") != "effort_unavailable")
+                    savedEffort else ""
+            }
+        }
         val policies = cli.approvals
         val approval = choice("Native command approvals", policies.values.toList(),
             policies.keys.indexOf(saved.optString("approval")))
@@ -100,8 +120,8 @@ fun editProfile(activity: Activity, api: ApiClient, io: Executor,
             val overrides = JSONObject()
             for ((name, spinner) in controls) if (spinner.selectedItemPosition > 0)
                 overrides.put(name, modes[spinner.selectedItemPosition])
-            JSONObject().put("engine", key).put("model", model.text.toString().trim())
-                .put("effort", effort.text.toString().trim()).put("features", overrides)
+            JSONObject().put("engine", key).put("model", readModel())
+                .put("effort", readEffort()).put("features", overrides)
                 .put("approval", policies.keys.elementAt(approval.selectedItemPosition))
                 .apply { if (sandbox != null) put("sandbox", scopes.keys.elementAt(sandbox.selectedItemPosition)) }
         }

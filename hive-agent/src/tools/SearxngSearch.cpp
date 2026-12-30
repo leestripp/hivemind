@@ -9,7 +9,6 @@
 namespace {
 
 // Percent-encode a query component (space → %20, like curl_easy_escape).
-// Same helper as WebSearch.cpp — file-local by design.
 std::string url_encode(const std::string& s) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     std::string out;

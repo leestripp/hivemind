@@ -2,6 +2,7 @@
 
 #include "PlaybackRateLogic.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <utility>
@@ -42,6 +43,7 @@ void AudioPlayback::stop() {
         cv_.notify_all();
     }
     if (worker_.joinable()) worker_.join();
+    meter({});
 }
 
 void AudioPlayback::clear() {
@@ -49,6 +51,7 @@ void AudioPlayback::clear() {
     ++generation_;
     queue_.clear();
     done_.clear();  // pending tags must never fire
+    meter({});
     clearSink_ = true;
     cv_.notify_all();
 }
@@ -98,6 +101,7 @@ struct PwSink {
     pw_thread_loop* loop = nullptr;
     pw_stream* stream = nullptr;
     bool ok = false;
+    std::size_t nominalFrames = 0;
 
     std::mutex ringM_;
     Pcm16 ring_;                    // pending samples, fed by worker
@@ -137,8 +141,9 @@ struct PwSink {
             return false;
         }
         pw_thread_loop_lock(loop);
+        nominalFrames = std::max(1, rate / 50);
         char latencyFrac[32];
-        std::snprintf(latencyFrac, sizeof(latencyFrac), "%d/%d", rate / 10,
+        std::snprintf(latencyFrac, sizeof(latencyFrac), "%zu/%d", nominalFrames,
                       rate);
         pw_properties* props = pw_properties_new(
             PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
@@ -241,19 +246,26 @@ struct PwSink {
     void fill(pw_buffer* b) {
         spa_data& d = b->buffer->datas[0];
         if (!d.data) {  // unmapped buffer: return as explicit silence
+            b->size = 0;
+            if (owner) owner->meter({});
             d.chunk->offset = 0;
             d.chunk->stride = sizeof(int16_t);
             d.chunk->size = 0;
             pw_stream_queue_buffer(stream, b);
             return;
         }
-        const std::size_t capacity = d.maxsize / sizeof(int16_t);
+        // The mapped buffer can hold many syllables. Feed only the
+        // requested quantum so meter and completion follow playback.
+        const std::size_t capacity = std::min<std::size_t>(
+            d.maxsize / sizeof(int16_t), b->requested ? b->requested : nominalFrames);
+        b->size = capacity;
         auto* dst = static_cast<int16_t*>(d.data);
         // Push-to-talk hold: the user is recording — freeze here. Pad
         // silence WITHOUT consuming the ring: the agent's voice must
         // not talk over the recording, and it must not be LOST either
         // (consuming would complete tags for audio nobody heard).
         if (owner && owner->held()) {
+            owner->meter({});
             std::fill_n(dst, capacity, 0);
             d.chunk->offset = 0;
             d.chunk->stride = sizeof(int16_t);
@@ -270,6 +282,7 @@ struct PwSink {
             std::copy_n(ring_.data() + ringPos_, n, dst);
             // Master mute/volume is gain, never a queue or stream state
             // change: samples and completion tags keep advancing silently.
+            if (owner) owner->meter({dst, n});
             applyOutputGain(std::span<int16_t>{dst, n}, masterGain());
             ringPos_ += n;
             // Walk the play order: every tag whose last sample this
@@ -428,14 +441,17 @@ void AudioPlayback::workerLoop() {
                 if (item.generation != generation_) break;
             }
             if (held()) {  // push-to-talk: freeze, don't lose it
+                meter({});
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 continue;
             }
             const std::size_t step = std::min<std::size_t>(
-                item.rate / 10, item.samples.size() - written);
+                std::max(1, item.rate / 50), item.samples.size() - written);
+            meter({item.samples.data() + written, step});
             written += step;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
+        meter({});
         bool current = false;
         {
             std::lock_guard<std::mutex> lk(m_);

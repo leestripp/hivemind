@@ -61,9 +61,7 @@ set(HIVE_AGENT_SOURCES
     src/tools/ToolFilter.cpp
     src/tools/ToolHandler.cpp
     src/tools/WebFetch.cpp
-    src/tools/WebFetchTool.cpp
-    src/tools/WebSearch.cpp
-    src/tools/WebSearchTool.cpp)
+    src/tools/WebFetchTool.cpp)
 
 configure_file(src/core/version.h.in
                ${CMAKE_CURRENT_BINARY_DIR}/core/version.h @ONLY)

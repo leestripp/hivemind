@@ -191,6 +191,30 @@ int main() {
         assert(jget(port, "/api/agents/" + a3)["cli"]["engine"] == "icarus");
     }
 
+    // A bad level must not be stored or restart a healthy agent. A fresh
+    // engine cannot use the previous engine's model catalog.
+    {
+        const auto prior = jget(port, "/api/agents/" + a3)["cli"];
+        json models = json::array({{{"id","local"},{"levels",{"high","low"}}},
+                                   {{"id","other"},{"levels",{"medium"}}}});
+        hub.on_worker_frame("testrig", {{"op","agent_status"}, {"agent",a3}, {"state","ready"},
+            {"capabilities",{{"profile",prior},{"models",models}}}});
+        for (auto bad : std::vector<json>{
+                {{"engine","icarus"},{"model","local"},{"effort","high in"}},
+                {{"engine","icarus"},{"model","local"},{"effort","medium"}},
+                {{"engine","icarus"},{"model","unknown"}},
+                {{"engine","codex"},{"model","unknown"},{"effort","high in"}}}) {
+            r = request("PATCH", port, "/api/agents/" + a3, {{"cli",bad}});
+            assert(r.statusCode() == 400);
+            assert(jget(port, "/api/agents/" + a3)["cli"] == prior);
+            assert(hub.cli_status(a3).at("models") == models);
+        }
+        auto next = prior;
+        next["effort"] = "low";
+        assert(request("PATCH", port, "/api/agents/" + a3, {{"cli",next}}).statusCode() == 200);
+        assert(jget(port, "/api/agents/" + a3)["cli"] == next);
+    }
+
     // 2026-10-01: routine threads NEVER badge — the scheduler posts the
     // fire prompt as sender_kind 'user', so the user-posted gate alone
     // would badge every routine.

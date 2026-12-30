@@ -153,7 +153,7 @@ Java_com_hivemind_voice_KokoroTts_nativeSynthesize(JNIEnv* env, jobject /*thiz*/
                                  normalized.data());
     }
     audiocpp_result_free(result);
-    return out;   // nullptr on OOM — Kotlin falls back to system TTS
+    return out;   // nullptr on OOM
 }
 
 extern "C" JNIEXPORT jint JNICALL

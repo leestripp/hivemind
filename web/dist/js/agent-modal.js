@@ -3,6 +3,15 @@ import { API } from './api.js';
 import { $, esc } from './util.js';
 import { AVATARS, avatarSrc } from './avatars.js';
 
+// The active engine supplies the IDs. Never add a typed or stale level to a live catalog.
+export function thinkingLevels(catalog, model, saved, errorCode) {
+  if (!model) return [];
+  if (!catalog.length && model === saved.model && saved.effort && errorCode !== 'effort_unavailable')
+    return [saved.effort];
+  const levels = catalog.find(item => item.id === model)?.levels || [];
+  return [...new Set(levels.filter(level => typeof level === 'string' && level.trim()))];
+}
+
 let editor = null;
 let generation = 0;
 
@@ -106,11 +115,9 @@ function ensureEditor() {
               <p class="field-hint" id="am-runtime"></p>
               <div class="agent-form-grid">
                 <div class="form-field"><label for="am-native-model">CLI model ID</label>
-                  <input id="am-native-model" list="am-models" placeholder="CLI default">
-                  <datalist id="am-models"></datalist></div>
+                  <input id="am-native-model" placeholder="CLI default" spellcheck="false"></div>
                 <div class="form-field"><label for="am-effort">Reasoning effort</label>
-                  <input id="am-effort" list="am-efforts" placeholder="CLI default">
-                  <datalist id="am-efforts"></datalist></div>
+                  <select id="am-effort"></select></div>
               </div>
               <div class="agent-form-grid">
                 <label>Native command approvals<select id="am-approval"></select></label>
@@ -287,7 +294,7 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
   refreshType();
 
   const engine = $('am-engine');
-  const nativeModel = $('am-native-model');
+  let nativeModel = $('am-native-model');
   const effort = $('am-effort');
   const status = existing?.cli_status || {};
   const features = { personal_memory: 'Personal notes', brain: 'Shared brain',
@@ -305,16 +312,28 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
     $('am-access').hidden = engine.value !== 'codex';
     $('am-sandbox').value = saved.sandbox || 'workspace-write';
     const catalog = status.profile?.engine === engine.value ? status.models || [] : [];
+    const field = document.createElement(catalog.length ? 'select' : 'input');
+    field.id = 'am-native-model';
+    if (catalog.length) {
+      field.add(new Option('CLI default', ''));
+      for (const model of catalog) field.add(new Option(model.id, model.id));
+    } else {
+      field.placeholder = 'CLI default';
+      field.spellcheck = false;
+    }
+    nativeModel.replaceWith(field);
+    nativeModel = field;
     nativeModel.value = saved.model || '';
-    effort.value = saved.effort || '';
+    if (catalog.length && nativeModel.selectedIndex < 0) nativeModel.selectedIndex = 0;
     $('am-runtime').textContent = (saved.engine && status.error_code) ||
       'Sign in on the worker as this agent. Changes apply after the current turn.';
-    $('am-models').replaceChildren(...catalog.map(m => new Option(m.id, m.id)));
     const refreshLevels = () => {
-      const levels = catalog.find(m => m.id === nativeModel.value)?.levels || [];
-      $('am-efforts').replaceChildren(...levels.map(level => new Option(level, level)));
+      const levels = thinkingLevels(catalog, nativeModel.value, saved, status.error_code);
+      effort.replaceChildren(new Option('CLI default', ''), ...levels.map(level => new Option(level, level)));
+      effort.disabled = !levels.length;
+      if (nativeModel.value === saved.model && levels.includes(saved.effort)) effort.value = saved.effort;
     };
-    nativeModel.oninput = () => { effort.value = ''; refreshLevels(); };
+    nativeModel.oninput = refreshLevels;
     refreshLevels();
     $('am-features').replaceChildren();
     for (const [key, label] of Object.entries(features)) {

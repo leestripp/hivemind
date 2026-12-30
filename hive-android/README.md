@@ -7,17 +7,14 @@ the teammate's CLI engine. See the [Android guide](../docs/android.md).
 - **STT** uses on-device whisper.cpp. AudioRecord feeds tiny.en for live
   partials and base.en for the final pass. Silence does not end recording.
   The [dependency script](fetch-deps.sh) stages the native sources and models.
-- **TTS**: on-device Kokoro-82M (audio.cpp through JNI) is primary,
-  synthesizing streamed sentence chunks to PCM/AudioTrack with per-agent
-  voices. eSpeak-ng phonemization and its data are bundled with the app;
-  there is no system eSpeak dependency. Android platform `TextToSpeech`
-  remains the fallback when the Kokoro model cannot load or an individual
-  synthesis fails. This is fully on-device; the app does not call
-  ChimpFlow over the network.
+- **TTS** uses the bundled Kokoro-82M model through audio.cpp and JNI.
+  The app streams sentence audio to AudioTrack and includes eSpeak-ng
+  for phonemization. It requires no Android speech service or network.
+  The app reports a playback error if local synthesis fails.
 - **Voice halo** — `app/src/main/cpp/sphere_renderer.cpp` connects Android
   OpenGL ES 2.0 to [the shared renderer](../hive-common/include/hivemind/VoiceHalo.h).
   The inner ring follows mic and playback levels. See [voice animation](../docs/android.md)
-  for state colours, timing and the system TTS fallback.
+  for state colours, timing and playback levels.
 - **Roster**: agents are grouped by their hive-worker; online workers
   sort first and expand, offline workers collapse to a greyed-out
   header (tap to peek — their agents are inert while the worker is down).
@@ -44,17 +41,46 @@ retry if Android presents the notification again.
 
 ## Per-agent voices
 
-Long-press an agent card → voice picker: single tap samples a voice
-("Hi, I'm PA — this is my voice."), long-press selects it for that
-agent (Prefs `voice_<agentId>`) — same gesture idiom as the roster.
-Kokoro's preset voices are listed once the on-device model is ready;
-system-TTS voices remain available as fallback. Selections are per-agent —
-every agent can sound different. Sampling sets the voice, then speaks
-after a 250 ms beat: setVoice() races an immediately-queued speak()
-and the engine can drop the utterance silently.
+Long-press an agent card to open the 28 English Kokoro voices. Tap to
+sample and long-press to save a voice for that agent. Missing or retired
+voice IDs use `af_heart`. Each sentence keeps the voice chosen when queued.
 
-State announcements use the sender's configured voice. Replies stay in
-the originating conversation. Read marks are shared across clients.
+### On-device speech test
+
+On a connected test phone with the matching debug APK installed, run
+the following from `hive-android`. The test restarts the app and plays two
+short fixed phrases. It does not use a microphone, hub or user messages.
+
+```sh
+./gradlew :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```
+
+Expect `Kokoro playback passed`. Check the `HiveTts` log for `af_heart`
+then `bm_george` and two successful playback completions.
+
+For a silent layout check, substitute this last command. It measures both
+Android usage strips with three and four sample Kimi limits at 100%.
+
+```sh
+adb shell am instrument -w -e check usage com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```
+
+Use `-e check playback` in place of `-e check usage` for a silent
+AudioTrack check covering holds, queued playback, interruption and restart.
+
+For an audible animation check on an idle, configured test account, set
+`AGENT_ID` to the target agent UUID. This opens and marks the DM read,
+speaks a fixed local phrase and measures the rendered ring on the GL
+surface. It does not send a chat message or record from the microphone.
+
+```sh
+adb shell am instrument -w -e haloAgent "$AGENT_ID" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```
+
+Expect a return to idle, at least 13 measured frames, a peak above 0.65
+and a ring radius change above 10 on a scale with half-width 120.
 
 ## Speech loudness and volume
 
@@ -138,10 +164,9 @@ The server's default bind address is loopback.
 
 ## Notes / caveats
 
-- **Waydroid**: STT and primary Kokoro TTS (including eSpeak-ng) are
+- **Waydroid**: STT and Kokoro TTS (including eSpeak-ng) are
   self-contained for the bundled x86_64 ABI, so neither requires GMS or a
   system speech service.
-  Only the platform-TTS fallback needs an installed system TTS engine.
 - cleartext HTTP is permitted in the manifest for LAN hubs; the default
   URL is TLS.
 - Third-party code: whisper.cpp and audio.cpp/Kokoro native sources,

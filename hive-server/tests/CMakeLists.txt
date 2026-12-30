@@ -66,4 +66,13 @@ if(HIVEMIND_NODE_EXECUTABLE)
     add_test(NAME test_web_api_no_store
         COMMAND ${HIVEMIND_NODE_EXECUTABLE} --test
                 ${CMAKE_SOURCE_DIR}/web/tests/api_no_store.test.mjs)
+    add_test(NAME test_web_agent_levels
+        COMMAND ${HIVEMIND_NODE_EXECUTABLE} --test
+                ${CMAKE_SOURCE_DIR}/web/tests/agent_levels.test.mjs)
+endif()
+
+find_program(HIVEMIND_PYTHON_EXECUTABLE python3)
+if(HIVEMIND_PYTHON_EXECUTABLE)
+    add_test(NAME test_stage_agent_clis
+        COMMAND ${HIVEMIND_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_stage_agent_clis.py)
 endif()

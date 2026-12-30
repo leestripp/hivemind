@@ -9,11 +9,11 @@ package com.hivemind.voice
  * the agent prompt. Nothing client-side prefixes message text anymore.
  *
  * [forSpeech] is the safety net: whatever the agent still emits that
- * reads badly aloud gets cleaned before hitting TextToSpeech.
+ * reads badly aloud gets cleaned before hitting Kokoro.
  */
 object SpeechText {
 
-    /** Make an agent reply safe for TextToSpeech. */
+    /** Make an agent reply safe for Kokoro. */
     fun forSpeech(text: String): String {
         var t = text
         // Fenced code blocks: never read code aloud.

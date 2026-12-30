@@ -73,7 +73,12 @@ inline Json profile(const Json& input) {
 
 inline Json resolved(const Json& cli) {
     auto features = cli.at("features");
-    for (const auto* key : {"personal_memory", "brain", "web_search", "skills", "browser", "secrets"})
+    // Native search is separate from shared notes, skill discovery and URL fetch.
+    if (features.value("web_search", "auto") == "auto") {
+        const auto engine = cli.at("engine").get<std::string>();
+        features["web_search"] = (engine == "codex" || engine == "kimi") ? "native" : "hive";
+    }
+    for (const auto* key : {"personal_memory", "brain", "skills", "browser", "secrets"})
         if (features.value(key, "auto") == "auto")
             features[key] = "hive";
     return features;

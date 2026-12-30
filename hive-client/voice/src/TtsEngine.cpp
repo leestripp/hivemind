@@ -86,14 +86,8 @@ void TtsEngine::preview(const std::string& text, const std::string& voice) {
     enqueue(text, voice, model_);
 }
 
-float TtsEngine::level(float nowSec) const {
-    if (!speaking_) return 0.0f;
-    // Wide envelope: the sphere's brightness floor is deliberately low,
-    // so this swing IS the visual voice — let it breathe across most
-    // of the 0..1 range instead of hovering mid-band.
-    const float base = 0.42f + 0.36f * std::sin(nowSec * 7.3f) *
-                                   std::sin(nowSec * 2.1f + 1.3f);
-    return std::clamp(base, 0.05f, 0.90f);
+float TtsEngine::level() const {
+    return speaking_ ? playback_.level() : 0.f;
 }
 
 std::vector<std::string> TtsEngine::voices() { return chimp_->voices(); }

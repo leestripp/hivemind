@@ -52,6 +52,21 @@ def main():
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     paths = {name: resolve(name, getattr(args, name)) for name in VERSIONS}
+    # Codex can authenticate, list models and chat without its sibling host,
+    # but cannot execute code-mode tools. Check the complete runtime before
+    # replacing any file in an existing build context.
+    codex = paths["codex"]
+    helpers = {
+        "codex-code-mode-host": codex.with_name("codex-code-mode-host"),
+        "rg": codex.parent.parent / "codex-path" / "rg",
+    }
+    if not helpers["rg"].is_file():
+        helpers["rg"] = codex.with_name("rg")
+    for name, path in helpers.items():
+        if not path.is_file() or not elf(path):
+            raise SystemExit(f"Missing Codex companion {name}. Stage from the complete Codex Linux package.")
+        subprocess.run([path, "--help"], check=True, timeout=10, stdout=subprocess.DEVNULL)
+    paths.update(helpers)
     args.dest.mkdir(exist_ok=True, parents=True)
     for name, path in paths.items():
         with tempfile.TemporaryDirectory(dir=args.dest) as temp:
@@ -59,7 +74,7 @@ def main():
             shutil.copyfile(path, staged)
             staged.chmod(0o755)
             staged.replace(args.dest / name)
-        print(f"Staged {name} {VERSIONS[name]}")
+        print(f"Staged {name} {VERSIONS.get(name, '(Codex companion)')}")
 
 
 if __name__ == "__main__":

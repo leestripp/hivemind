@@ -1044,17 +1044,13 @@ void VoiceView::queueSpeechChunk(const std::string& text) {
 
 void VoiceView::startSpeakAnimator() {
     stopSpeakAnimator();
-    speakStart_ = std::chrono::steady_clock::now();
     speakAnim_ = Glib::signal_timeout().connect(
         [this] {
             if (phase_ != Phase::Streaming) return false;
-            const float t = std::chrono::duration<float>(
-                                std::chrono::steady_clock::now() - speakStart_)
-                                .count();
-            if (sphere_) sphere_->setLevel(tts_->level(t));
+            if (sphere_) sphere_->setLevel(tts_->level());
             return true;
         },
-        50);
+        16);
 }
 
 void VoiceView::stopSpeakAnimator() { speakAnim_.disconnect(); }

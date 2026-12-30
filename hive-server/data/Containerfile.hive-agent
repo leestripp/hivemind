@@ -65,6 +65,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
             chmod 0755 /opt/hive-cli/$tool && ln -s /opt/hive-cli/$tool /usr/local/bin/$tool && runuser -u hive -- "$tool" --version || exit 1; \
         fi; \
     done \
+    && if [ -x /opt/hive-cli/codex ]; then \
+        chmod 0755 /opt/hive-cli/codex-code-mode-host /opt/hive-cli/rg \
+        && ln -s /opt/hive-cli/rg /usr/local/bin/rg \
+        && runuser -u hive -- /opt/hive-cli/codex-code-mode-host --help >/dev/null \
+        && runuser -u hive -- rg --version || exit 1; \
+    fi \
     && patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 \
                 /usr/local/bin/hive-agent \
     && chmod 0755 /usr/local/bin/hive-agent \

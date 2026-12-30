@@ -211,8 +211,6 @@ class VoiceView : public Gtk::Box {
     std::mutex uiMutex_;
     std::deque<std::function<void()>> uiQueue_;
 
-    // TTS speaking-envelope origin.
-    std::chrono::steady_clock::time_point speakStart_;
 };
 
 }  // namespace hv

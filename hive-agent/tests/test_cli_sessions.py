@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Model-free NDJSON contract test. Run the real supervisor and MCP relay."""
 
+import base64
 import http.server
 import json
 import os
@@ -32,7 +33,19 @@ def check_tools(sock, call=False):
         assert not names.intersection({"message_user", "read_user_inbox", "tell_user", "compress_context"})
         if Path.home().name == "other":
             assert not names.intersection({"execute_bash", "mcp_add", "mcp_enable"})
-        if (Path.home() / "features-off").exists():
+        # Each real relay must match the engine's native-tool configuration.
+        disabled = (Path.home() / "features-off").exists()
+        engine = Path(sys.argv[0]).name
+        use_hive = not disabled and (engine == "icarus" or Path.home().name == "other")
+        assert "web_search" not in names  # No legacy fallback in any mode.
+        assert ("searxng_search" in names) == use_hive
+        assert "web_fetch" in names
+        if engine == "codex":
+            assert ('web_search="disabled"' in sys.argv) == (disabled or use_hive)
+        if engine == "kimi":
+            agent = Path(os.environ["KIMI_CODE_HOME"]) / "agents/hivemind.md"
+            assert ("disallowedTools: [WebSearch]" in agent.read_text()) == (disabled or use_hive)
+        if disabled:
             assert {"message_agent", "attach_file"} <= names
             assert not names.intersection(
                 {
@@ -42,13 +55,13 @@ def check_tools(sock, call=False):
                     "secrets_list",
                     "browser_fill_secret",
                     "discover_skills",
-                    "web_search",
                 }
             )
             return
         assert {
             "message_agent",
             "brain",
+            "search_skills",
             "attach_file",
             "remember",
             "schedule_task",
@@ -84,6 +97,14 @@ def check_tools(sock, call=False):
     assert "Shared test" in tool("brain", {"action": "list"})
     tool("discover_skills", {})
     assert "delivery-1" in tool("message_agent", {"target": "Peer", "text": "test"})
+    icon = Path(__file__).resolve().parents[2] / "resources/icon_192x192.jpg"
+    Path("fixture.jpg").write_bytes(icon.read_bytes())
+    reply = rpc("tools/call", {"name": "read_image", "arguments": {"path": "fixture.jpg"}})
+    assert not reply["isError"]
+    metadata, image = reply["content"]
+    assert metadata["type"] == "text" and "data_uri" not in json.loads(metadata["text"])
+    assert image["type"] == "image" and image["mimeType"] == "image/jpeg"
+    assert base64.b64decode(image["data"], validate=True).startswith(bytes.fromhex("ffd8"))
     Path("fixture.txt").write_text("hello")
     tool("attach_file", {"path": "fixture.txt"})
 
@@ -223,7 +244,10 @@ def fake_kimi():
             elif path == "/oauth/usage":
                 result = {"kind": "ok", "quota": {"usages": {
                     "limit5h": {"usedRatio": 0.25, "resetAt": "2040-01-01T01:00:00.123+01:00"},
-                    "limit7d": {"usedRatio": "malformed"}, "token": "synthetic-credential"}}}
+                    "limit7d": {"usedRatio": 0.5},
+                    "monthCode": {"usedRatio": 0.75},
+                    "monthTotal": {"usedRatio": 1.0},
+                    "primary": {"usedRatio": "malformed"}, "token": "synthetic-credential"}}}
             elif path == "/models":
                 result = {"items": [{"model": "local"}]}
             elif path == "/sessions":
@@ -326,8 +350,9 @@ def test(engine):
                 }
             if attempt == 2:
                 (home / "features-off").unlink()
-                profile["features"] = {}
+                profile["features"] = {"web_search": "auto"}
             if attempt == 3:
+                profile["features"] = {"web_search": "hive"}
                 profile["approval"] = {"codex":"on-request", "icarus":"ask", "kimi":"manual"}[engine]
                 if engine == "codex":
                     profile["sandbox"] = "read-only"
@@ -361,6 +386,9 @@ def test(engine):
                     assert read()["ev"] == "background_state"
                     ready = read()
                     assert ready["ev"] == "ready" and ready["protocol"] == 2, ready
+                    default = "hive" if engine == "icarus" else "native"
+                    expected = [default, "off", default, "hive"][attempt]
+                    assert ready["capabilities"]["features"]["web_search"] == expected
                     windows = ready["capabilities"]["usage"]["allowances"]
                     if engine == "icarus":
                         assert not windows
@@ -368,6 +396,9 @@ def test(engine):
                         assert windows[0]["label"] == "5h" and windows[0]["remaining"] == 75
                         if engine == "kimi":
                             assert windows[0]["reset_epoch"] == 2208988800, windows
+                            assert [(w["label"], w["remaining"]) for w in windows] == [
+                                ("5h", 75), ("Weekly", 50), ("Code/mo", 25), ("Monthly", 0)
+                            ], windows
                     texts = (
                         ["test", "hang"]
                         + ([] if engine == "kimi" else ["die"])

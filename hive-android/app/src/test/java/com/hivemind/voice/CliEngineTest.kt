@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CliEngineTest {
+    @Test fun thinkingLevelsComeOnlyFromTheSelectedModel() {
+        assertEquals(listOf(""), thinkingLevels(null))
+        val options = thinkingLevels(listOf("low", "high", "high", "", "xhigh"))
+        assertEquals(listOf("", "low", "high", "xhigh"), options)
+        assertFalse("high in" in options)
+    }
+
     @Test fun editorDefaultsMatchSupervisor() {
         assertEquals(mapOf("codex" to "never", "icarus" to "auto", "kimi" to "yolo"),
             CliEngine.values().associate { it.id to it.approvals.keys.first() })

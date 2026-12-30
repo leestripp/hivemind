@@ -35,7 +35,7 @@ json ReadImageTool::get_definition() const {
         {"function", {
             {"name", get_name()},
             {"description",
-             "Read a local image file and attach it to the next request so a "
+             "Return a local image as MCP image content so a "
              "vision-capable model (e.g. Kimi K3) can see it. Supports png and "
              "jpeg (downscaled to 512px) plus gif, bmp and webp (passed "
              "through, 2MB max). SVG is not accepted as an image — read the "
@@ -159,8 +159,5 @@ json ReadImageTool::execute(const json& args, FileIO& file_io) {
     if (!prompt.empty()) {
         result["prompt"] = prompt;
     }
-    result["note"] =
-        "The image is attached to the next model request automatically. "
-        "The base64 payload is not kept in conversation history.";
     return result;
 }

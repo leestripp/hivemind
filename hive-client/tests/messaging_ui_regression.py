@@ -28,11 +28,14 @@ AGENTS = [
     {"id": "agent-other", "name": "Other", "role": "test", "avatar": "user",
      "state": "ready", "online": True, "worker": "hub"},
     {"id": "agent-target", "name": "HoneyBee", "role": "test", "avatar": "user",
-     "cli_status": {"engine": "codex", "usage": {
+     "cli_status": {"engine": "kimi", "usage": {
          "model": "model<test>", "response_tokens": 1200, "cached_tokens": 321,
          "total_tokens": 1200, "max_context_size": 4000,
          "allowances": [{"label": "5h", "remaining": 0.1},
-                        {"label": "Weekly", "remaining": 75, "reset_epoch": 100}] }},
+                        {"label": "Weekly", "remaining": 75},
+                        {"label": "Code/mo", "remaining": 50},
+                        {"label": "Monthly", "remaining": 25},
+                        {"label": "Expired", "remaining": 75, "reset_epoch": 100}] }},
      "state": "ready", "online": True, "worker": "hub"},
 ]
 THREADS = [
@@ -276,9 +279,10 @@ def main() -> None:
                 wait_for(lambda: state(ui).get("entry_sensitive"), "enabled composer")
                 assert state(ui)["current_dm_agent"] == "agent-target"
                 bar = state(ui)["usage_bar"]
-                for item in ("model<test>", "Tokens 1.2k", "Context 30%", "Cached 321", "5h <1% left"):
+                for item in ("model<test>", "Tokens 1.2k", "Context 30%", "Cached 321",
+                             "5h <1% left", "Weekly 75% left", "Code/mo 50% left", "Monthly 25% left"):
                     assert item in bar, bar
-                assert "Weekly" not in bar
+                assert "Expired" not in bar
 
                 # Real editable text + real Send button, with long pasted Unicode.
                 instructions = "Update SeeOzTogether — " + ("API instructions μ " * 180)

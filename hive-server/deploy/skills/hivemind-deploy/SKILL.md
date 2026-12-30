@@ -2,7 +2,7 @@
 name: hivemind-deploy
 description: "Use whenever planning, deploying, upgrading, verifying or rolling back HiveMind, Hive Mind, hive-server on leestrippai.com, the AerynOS host worker, the single Podman CLI teammate, the GTK desktop launcher, or the Android phone APK. Includes the USB reminder and shared HAProxy preflight."
 metadata:
-  version: "3.3.1"
+  version: "3.4.3"
 ---
 
 # HiveMind deployment
@@ -59,7 +59,11 @@ request. Never push, tag, reboot or run a paid model as an incidental step.
    route. Repeat baseline probes before enrolling the host.
 4. Install the AerynOS worker with `--server wss://leestrippai.com` and protected
    `--key-file` credentials. Use `hive-server/deploy/aerynos/` and
-   `Containerfile.hive-agent-workstation`. Check the actual workspace mount before
+   `Containerfile.hive-agent-workstation`. Include `Containerfile.hive-agent-android`
+   for the GPU image using the runbook's allowlisted SDK staging. Preserve
+   the Codex helpers and verify a native and Android build in scratch space.
+   Do not transfer developer accounts, signing keys or ADB credentials.
+   Check the actual workspace mount before
    enabling the service. Keep one agent, `Hive` on Codex. Pin
    `HIVE_DESKTOP_AGENT` to its ID. Preserve its existing private CLI home.
    For fresh Google sign-in, see the browser procedure in the runbook.
@@ -84,6 +88,60 @@ request. Never push, tag, reboot or run a paid model as an incidental step.
    worker/agent count and boot enablement. Record untested cold boot,
    real model or device steps explicitly. Roll back a failing component
    without deleting the roster, homes, workspace or client data.
+
+## Mandatory Codex runtime checks
+
+On 2026-12-30 Codex signed in, advertised models and chatted while every
+workspace command failed. The image lacked `codex-code-mode-host`.
+
+- Stage the complete pinned Linux tool set via
+  `python3 hive-server/deploy/stage-agent-clis.py`. Keep the matching
+  `codex-code-mode-host` beside `codex` in `/opt/hive-cli/` and the package's
+  `rg` on PATH. Never copy just the main Codex binary. Never copy profiles.
+- Require the same checks on **every** base, GPU or incremental image and
+  on the running agent as `hive`. Check the worker build context too.
+  A version, login or model list alone cannot verify tool execution.
+
+```sh
+podman exec --user hive "$agent" sh -ec '
+  test "$(readlink -f "$(command -v codex)")" = /opt/hive-cli/codex
+  test -x /opt/hive-cli/codex-code-mode-host
+  /opt/hive-cli/codex-code-mode-host --help >/dev/null
+  rg --version
+  codex sandbox -- /bin/sh -ec "test -d /workspace/projects && pwd"
+'
+```
+
+- If a runtime file is missing, fail staging, correct the image and
+  recreate the drained container with its existing home and workspace.
+  Verify the new image ID. Restarting an old container keeps its filesystem.
+
+## Search provider acceptance
+
+- Check the saved `cli.features.web_search` preference and effective
+  `cli_status.features.web_search`. Omitted or `auto` selects native search
+  on Codex and Kimi Code, and HiveMind on Icarus. Respect explicit choices.
+- Check the actual HiveMind MCP catalog after updating the agent image.
+  Only `hive` exposes `searxng_search`. Never restore a second fallback
+  tool named `web_search`. Keep `web_fetch` and enabled brain and skill
+  tools available independently. Check for a granted `searxng` login before
+  testing HiveMind search. Do not print its value or silently grant access.
+  An empty result list alone cannot establish successful search.
+
+## Client acceptance checks
+
+- On Android test a tap on the name and avatar, long-press for voice
+  selection and the settings gear. Check the thinking level list against
+  the selected CLI model. Do not save test changes or record audio.
+- Keep the bundled Kokoro GGUF, eSpeak-ng data, audio.cpp and JNI libraries
+  in the APK. Verify offline speech with the on-device test in `hive-android/README.md`
+  when device playback is in scope. Warn Lee before playback. Confirm that
+  the HiveMind queue plays `af_heart` followed by `bm_george` with nonzero
+  audio and no errors. Never substitute platform TTS for Kokoro.
+- When Lee requests a live test, send the agreed task from the client,
+  confirm delivery and tool execution, inspect the result in the **same
+  thread**, then independently verify the requested file on the host.
+  A chat reply alone is insufficient. Report untested live steps.
 
 ## API keys and enrollment
 

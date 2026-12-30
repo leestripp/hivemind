@@ -21,7 +21,7 @@ import java.util.concurrent.Executors
  *
  * The reply is STREAMED to TTS: while the turn runs, the hub's live
  * partial (task_delta stream, same source as the desktop client's live
- * chunks) is sentence-chunked and queued to TextToSpeech, so the agent
+ * chunks) is sentence-chunked and queued to Kokoro, so the agent
  * starts speaking from its first sentence.
  *
  * IDLE ──tap──▶ LISTENING ──tap──▶ THINKING ──first sentence──▶ STREAMING ──speech done──▶ IDLE
@@ -172,7 +172,6 @@ class VoiceActivity : Activity() {
      *  partial can never resurrect speech inside the NEXT turn. */
     private var turnGen = 0
 
-    private var speakAnimator: Runnable? = null
     private var lastStatusUpdate = 0L
     private var lastTalkClick = 0L
 
@@ -208,7 +207,6 @@ class VoiceActivity : Activity() {
             if (steerTarget.isEmpty() || stopping ||
                 (phase != Phase.THINKING && phase != Phase.STREAMING)) return@setOnClickListener
             tts.stop()
-            stopSpeakAnimator()
             turnGen++
             recordingTarget = steerTarget
             maybeStartListening()
@@ -245,22 +243,12 @@ class VoiceActivity : Activity() {
             ui.post {
                 if (phase == Phase.STREAMING && turnDone) toIdle("")
             }
-        }, onInitFailed = {
-            status.text = "No text-to-speech engine on this device — " +
-                          "replies will be silent"
+        }, onError = { message ->
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         })
-        // On-device Kokoro (audio.cpp — same voices as desktop).
-        // Blocking model load (~1-4s) on a bg thread; on failure the
-        // system-TTS path simply stays active.
-        Thread { tts.initLocal(applicationContext) }.start()
-        // Per-agent voice (chosen in VoicePickerActivity); "" = default.
-        Prefs.voiceFor(this, agentId).ifEmpty { null }?.let {
-            tts.preferredVoiceName = it
-        }
-        // Push-to-talk hold (2026-10-14): agents never talk over the
-        // user's recording — capture transitions hold/resume playback;
-        // the interrupted sentence restarts on release (Android TTS
-        // has no mid-word pause).
+        sphere.playbackLevel = { tts.level() }
+        tts.applyVoice(Prefs.voiceFor(this, agentId))
+        // Pause playback in place during push-to-talk.
         stt.onRecordingChanged = { rec ->
             android.util.Log.i("HiveVoice", "hold wiring: rec=$rec")
             ui.post { tts.setHeld(rec) }
@@ -367,7 +355,6 @@ class VoiceActivity : Activity() {
         turnDone = false
         sphere.setSphereState(SphereState.IDLE)
         sphere.setLevel(0f)
-        stopSpeakAnimator()
         talk.text = "TALK"
         talk.setBackgroundResource(R.drawable.btn_talk)
         talk.isEnabled = true
@@ -779,7 +766,6 @@ class VoiceActivity : Activity() {
         talk.isEnabled = true
         cancel.visibility = View.VISIBLE
         status.text = ""
-        startSpeakAnimator()
     }
 
     // -- Turn polling + streamed speech ---------------------------------------
@@ -998,9 +984,7 @@ class VoiceActivity : Activity() {
     private fun queueSpeech(text: String) {
         val clean = SpeechText.forSpeech(text)
         if (clean.isEmpty()) return
-        // TextToSpeech silently REJECTS very long utterances (typical cap
-        // ~4000 chars) — a single oversized sentence would vanish from the
-        // spoken reply. Split on word boundaries so nothing is dropped.
+        // Bound the size of each synthesis request. Prefer a word boundary.
         var rest = clean
         while (rest.length > MAX_UTTER_CHARS) {
             var cut = rest.lastIndexOf(' ', MAX_UTTER_CHARS)
@@ -1013,7 +997,7 @@ class VoiceActivity : Activity() {
 
     private fun queueSpeechChunk(text: String) {
         if (text.isEmpty()) return
-        Log.d(TAG, "speak chunk: ${text.take(40)}…")
+        Log.d(TAG, "speak chunk: ${text.length} chars")
         tts.speakQueued(text)
         if (phase == Phase.THINKING || phase == Phase.IDLE) enterStreaming()
     }
@@ -1168,28 +1152,6 @@ class VoiceActivity : Activity() {
       }
     }
 
-    // -- Sphere level while speaking ------------------------------------------
-
-    private fun startSpeakAnimator() {
-        stopSpeakAnimator()
-        val start = System.nanoTime()
-        val r = object : Runnable {
-            override fun run() {
-                if (phase != Phase.STREAMING) return
-                val t = (System.nanoTime() - start) / 1_000_000_000f
-                sphere.setLevel(tts.level(t))
-                ui.postDelayed(this, 50)
-            }
-        }
-        speakAnimator = r
-        ui.post(r)
-    }
-
-    private fun stopSpeakAnimator() {
-        speakAnimator?.let { ui.removeCallbacks(it) }
-        speakAnimator = null
-    }
-
     // -- Permission -----------------------------------------------------------
 
     override fun onRequestPermissionsResult(
@@ -1245,7 +1207,6 @@ class VoiceActivity : Activity() {
     }
 
     override fun onDestroy() {
-        stopSpeakAnimator()
         ui.removeCallbacksAndMessages(null)
         // runCatching: a destroy-time engine bug must NEVER crash the app
         // (2026-10-14: PcmPlayer.destroy NPE → "app keeps stopping" dialog

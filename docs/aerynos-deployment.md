@@ -164,14 +164,22 @@ manager or a second user service creating the same agent.
   Run `systemctl --user daemon-reload` then
   `systemctl --user enable --now hive-desktop-sockets.timer hive-worker.service`.
   Check boot enablement and activity for both units.
-- Stage the selected [CLI executables](cli-agents.md#operator-setup). Use
+- Stage the selected [CLI executables](cli-agents.md#operator-setup).
+  Include `codex-code-mode-host` alongside `codex` and the matching `rg`
+  in the worker build context, base image and GPU image. Use
   `--build-arg AGENT_BINARY=build-deploy/hive-agent/hive-agent` when building
   from this checkout. Build `localhost/hive-agent:latest` as Lee with the
-  matching `HIVE_UID`, then build `localhost/hive-agent:gpu` from
+  matching `HIVE_UID`. Build `localhost/hive-agent:workstation` from
   `hive-server/data/Containerfile.hive-agent-workstation` with the same root context.
+  Add the [Android layer](#android-build-tools-on-aerynos) to the GPU candidate
+  before switching the worker's `localhost/hive-agent:gpu` tag.
   Register one teammate on `aerynos` with `type: "gpu"`, `host_agent: false`
   and `cli.engine` set to `codex`. Configure the account as `hive` in that
   container. Check `cli_status.profile` and the model catalog.
+  As `hive` verify `/opt/hive-cli/codex-code-mode-host --help`,
+  `rg --version` and `codex sandbox -- pwd`. Codex can still chat without
+  a command host. For an authorized live test, verify a real workspace
+  operation through the agent and check its result on the host.
 - Check `podman inspect` only for specific fields such as mounts, working
   directory and devices. Confirm files under `/workspace/projects` match
   the host, test a disposable write and remove only that test file.
@@ -189,6 +197,37 @@ manager or a second user service creating the same agent.
 | Internet and LAN | Keep rootless pasta. Test DNS, HTTPS to a known endpoint, package or source access and required LAN endpoints from inside the agent. Also verify access through the selected CLI's shell policy. A CLI sandbox can impose additional restrictions. |
 | Host-only services | Grant only required loopback TCP ports via `host_tcp_ports`. ChimpFlow was on host loopback 8090. Confirm destination and authentication before enabling a port. Check same-host LAN routing separately. |
 | Published services | Use the worker's [service sharing](hive-worker.md#agent-service-sharing-lan) for deliberate LAN publishing. The outbound worker WebSocket needs no inbound worker listener. |
+
+### Android build tools on AerynOS
+
+The workstation base includes CMake, Ninja, Java 21, FFmpeg, npm and the
+native client development libraries. Stage only the installed SDK packages
+from the development container on the host, in a new private build context.
+Keep this image local. No developer home, device keys, USB devices or ADB
+server forwarding are needed to compile. The image has a private symlink
+for the shared checkout's `local.properties` SDK path.
+
+```bash
+# Run with Bash as Lee from the checkout on the host.
+set -eo pipefail
+stage=$(mktemp -d)
+mkdir -m 755 "$stage/android-sdk"
+podman exec cpp-dev-init tar -C /home/daedalus/Android/Sdk -cf - \
+  build-tools/34.0.0 build-tools/35.0.0 platforms/android-35 platform-tools \
+  ndk/27.0.12077973 cmake/3.22.1 cmdline-tools/latest licenses |
+  (umask 022 && tar -C "$stage/android-sdk" --no-same-owner -xf -)
+cp hive-server/data/Containerfile.hive-agent-android "$stage/Containerfile"
+podman build --pull=never --network=none -t localhost/hive-agent:gpu-candidate "$stage"
+```
+
+Test a scratch checkout as `hive`. Configure CMake with writable dependency
+sources for generated headers. Build and run `test_audio_common` and
+`test_voice_halo`. Run `./gradlew :app:testDebugUnitTest` in `hive-android`
+and compile `sphere` for ARM64 using the NDK. Keep the previous image tags
+and container for rollback. Promote the candidate to `localhost/hive-agent:gpu`
+and recreate the idle agent with its persistent home. Verify the resumed
+session and its tool catalog. Keep the base, workstation and GPU tags aligned
+when updating the supervisor.
 
 ### Desktop access and CLI sign-in
 

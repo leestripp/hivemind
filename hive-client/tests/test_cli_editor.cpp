@@ -17,10 +17,17 @@ int main() {
     auto* model = dynamic_cast<Gtk::ComboBoxText*>(editor.get_first_child()->get_next_sibling());
     assert(model);
     auto* effort = dynamic_cast<Gtk::ComboBoxText*>(model->get_next_sibling());
-    assert(effort);
+    assert(effort && !effort->get_has_entry());
+    assert(!model->get_entry()->get_editable());
+    auto invalid = initial;
+    invalid["effort"] = "high in";
+    hive::CliEditor repaired(Json{{"cli",invalid},{"cli_status",{{"models",catalog}}}});
+    assert(repaired.profile()["effort"] == "");
+    hive::CliEditor offline(Json{{"cli",initial}});
+    assert(offline.profile() == initial);
     model->set_active(1);
     assert(editor.profile()["model"] == "beta" && editor.profile()["effort"] == "");
-    effort->set_active(0);
+    effort->set_active(1);
     assert(editor.profile()["effort"] == "medium");
     for (unsigned index : {1u,2u,0u}) {
         editor.engine.set_selected(index);
