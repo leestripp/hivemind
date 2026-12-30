@@ -21,6 +21,14 @@
             android:textStyle="bold" />
 
         <Button
+            android:id="@+id/threadsButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="@string/threads"
+            android:textAllCaps="false"
+            android:textColor="@color/cyan"
+            android:background="?android:attr/selectableItemBackground" />
+        <Button
             android:id="@+id/settingsButton"
             android:layout_width="48dp"
             android:layout_height="48dp"

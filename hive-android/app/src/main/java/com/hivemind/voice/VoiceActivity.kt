@@ -201,6 +201,9 @@ class VoiceActivity : Activity() {
             .setOnClickListener { showChatMode() }
         findViewById<android.widget.ImageButton>(R.id.chatBackButton)
             .setOnClickListener { showVoiceMode() }
+        findViewById<Button>(R.id.threadsButton).setOnClickListener {
+            startActivity(android.content.Intent(this, ThreadsActivity::class.java))
+        }
         cancel = findViewById(R.id.cancelButton)
         steer = findViewById(R.id.steerButton)
         steer.setOnClickListener {
@@ -289,15 +292,29 @@ class VoiceActivity : Activity() {
         findViewById<android.view.View>(R.id.buttonRow).visibility = android.view.View.GONE
         findViewById<android.view.View>(R.id.chatPanel).visibility = android.view.View.VISIBLE
         findViewById<android.widget.TextView>(R.id.chatTitle).text = agentName
-        if (chatPanel == null)
-            chatPanel = ChatPanel(this, api, threadId, agentName,
-                findViewById(R.id.chatList))
-        chatPanel?.refresh()
+        bindChat()
+    }
+
+    private fun bindChat() {
+        if (!chatMode || backgrounded) return
+        if (threadId.isEmpty()) {
+            findViewById<TextView>(R.id.chatNotice).apply {
+                visibility = View.VISIBLE
+                text = "Opening conversation…"
+            }
+            return
+        }
+        if (chatPanel?.threadId != threadId) {
+            chatPanel?.stop()
+            chatPanel = ChatPanel(this, api, threadId, agentName, findViewById(R.id.chatList))
+        }
+        chatPanel?.start()
     }
 
     private fun showVoiceMode() {
         if (!chatMode) return
         chatMode = false
+        chatPanel?.stop()
         updateSteer(steerTarget)
         findViewById<android.view.View>(R.id.chatPanel).visibility = android.view.View.GONE
         sphere.visibility = android.view.View.VISIBLE
@@ -321,6 +338,7 @@ class VoiceActivity : Activity() {
                 agentNames = roster.associate { it.id to it.name }
                 ui.post {
                     usageBar.update(roster.firstOrNull { it.id == agentId })
+                    bindChat()
                     toIdle("Tap TALK and speak")
                     ui.postDelayed(conversationWatch, IDLE_POLL_MS)
                 }
@@ -531,6 +549,7 @@ class VoiceActivity : Activity() {
             narratedLive = ""
             finalReply.clear()
             finalCredit = 0
+            ui.post { bindChat() }
             Log.w(TAG, "DM thread vanished - re-resolved to $threadId")
             true
         } catch (e2: Exception) {
@@ -590,7 +609,6 @@ class VoiceActivity : Activity() {
                                 fresh.add(PendingNote(m.senderId, tail))
                         }
                     }
-                    if (chatMode && dmConsumed) chatPanel?.refresh()
                     // Live-turn watch: a reply STARTED ELSEWHERE (desktop /
                     // web / routine) streams into the hub's partial feed —
                     // narrate it as it grows instead of waiting for the
@@ -1177,6 +1195,7 @@ class VoiceActivity : Activity() {
         ui.removeCallbacks(conversationWatch)
         ui.postDelayed(conversationWatch, IDLE_POLL_MS)
         backgrounded = false
+        bindChat()
         // Speak anything captured while away: unheard turn tails (noted
         // at turn end — toIdle wipes the speech cursor) and queued conversation
         // notes. A turn still live resumes via its next poll tick.
@@ -1189,6 +1208,7 @@ class VoiceActivity : Activity() {
         // announcements or conversation narration while backgrounded.
         ui.removeCallbacks(conversationWatch)
         backgrounded = true
+        chatPanel?.stop()
         // 2026-10-16 (lee): backgrounding must NEVER cancel the agent's
         // turn — work continues server-side and the reply (with any
         // attachments) arrives whether the app is open or not. The old

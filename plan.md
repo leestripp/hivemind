@@ -54,7 +54,45 @@ not exercise destructive actions or inspect credentials or notifications.
    active tools, networking, GPU, display, sound and shared hub services.
    Do not install a worker on the droplet.
 
+## Android thread access and file delivery
+
+- Preserve agent tap → Talk and the chat bubble → default one-to-one
+  thread. Add **Threads** to the roster and chat toolbar. List every hub
+  thread in activity order with participants, type and unread count.
+- Open the chosen thread ID directly. Keep Send, Steer, read receipts and
+  attachments on that ID. Back returns to the list. Never replace a
+  missing thread with a new DM during a send.
+- Give the visible transcript its own message cursor. Keep it live during
+  voice activity and after resume. Wait for the DM ID before binding.
+  Show loading, empty and retry states. Share in-flight image downloads
+  between preview and full-screen views and only cache completed files.
+- On the USB phone verify both existing conversations, the generated
+  astronaut image inline and enlarged, new attachment arrival without
+  reopening chat, and byte equality between worker and Android cache.
+
 ## Verification record
+
+- Found a server-side cause of blank chats. On a reused HTTPS connection,
+  a live poll's `after` filter persisted into a later full history fetch.
+  The same conversation returned 15, 0, 0 messages. Reset the decoded
+  OmniNet query map in the build tree. The new `test_http_keepalive`
+  failed before the fix and passes after it. The deployed sequence now
+  returns 15, 0, 15. Source checkouts remain untouched.
+- The USB phone showed all hub conversations. Verified both Threads buttons,
+  Talk, the default chat bubble, inline viewing and full-screen zoom mode.
+  Hive generated a 1254×1254 PNG with Codex. The phone's cached copy
+  matched the worker via SHA-256. Sent a second request from the phone in
+  the separate guest conversation. Its JPEG appeared in the same open
+  thread within 13 seconds of Send and matched the original. Both device
+  regression checks passed. No automatic upload from prose.
+- The AerynOS supervisor resumed the saved Codex session with 54 HiveMind
+  tools. Hive confirmed native search was visible. Checked worker startup,
+  workspace access, network, GPU, Wayland and audio services. The hub
+  remains the only HiveMind service on the droplet.
+- 117 native tests passed locally. The one opt-in Podman networking test
+  passed separately with systemd on AerynOS. Five web tests and ten
+  Android unit tests passed. Android lint reported 0 errors, 113 warnings.
+  The three CLI fixtures are model-free. Live generation used Codex.
 
 - Removed DuckDuckGo and its build inputs. The old scraper returned an
   empty list when presented with a bot challenge. The dedicated SearXNG
@@ -62,7 +100,12 @@ not exercise destructive actions or inspect credentials or notifications.
   through the broker. Anonymous search still requires authentication.
 - The candidate workstation built and passed the desktop audio and halo
   tests and linked the Android ARM64 renderer. SDK staging is limited
-  to build components and licenses.
+  to build components and licenses. Gradle also passed the Android unit suite
+  in the new image using an empty initial dependency cache.
+- Deliver generated images to the originating thread with `attach_file`.
+  Accept an explicit `sandbox:/workspace/` tool path after the usual file
+  checks, reject escapes and inaccessible paths, and leave prose inert.
+  Verify image bytes through the authenticated download used by clients.
 
 - A live phone request exposed the missing Codex tool host. After repair
   Hive updated `/workspace/index.md`. Matching hashes confirmed the write

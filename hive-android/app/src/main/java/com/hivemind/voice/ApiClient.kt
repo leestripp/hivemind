@@ -51,25 +51,6 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         val steerTask: String = "",
     )
 
-    /** Byte-returning sibling of [request] for file downloads. */
-    private fun requestBytes(method: String, path: String,
-                             readTimeoutMs: Int = 60_000): ByteArray {
-        val conn = java.net.URL(base + path).openConnection() as java.net.HttpURLConnection
-        conn.requestMethod = method
-        conn.setRequestProperty("Authorization", "Bearer $apiKey")
-        conn.connectTimeout = 10_000
-        conn.readTimeout = readTimeoutMs   // images/videos can be big
-        val code = conn.responseCode
-        if (code >= 400) {
-            val err = conn.errorStream?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-            conn.disconnect()
-            throw ApiException(code, err)
-        }
-        val data = conn.inputStream.readBytes()
-        conn.disconnect()
-        return data
-    }
-
     private fun request(method: String, path: String, body: JSONObject? = null): String {
         val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -151,6 +132,20 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         }
     }
 
+    data class Conversation(val id: String, val title: String, val kind: String,
+                            val participants: List<String>, val unread: Int, val updated: String)
+
+    fun threads(): List<Conversation> {
+        val rows = JSONObject(request("GET", "/api/threads")).getJSONArray("threads")
+        return List(rows.length()) { index ->
+            val item = rows.getJSONObject(index)
+            val ids = item.getJSONArray("agent_ids")
+            Conversation(item.getString("id"), item.optString("title"), item.getString("kind"),
+                List(ids.length()) { ids.getString(it) }, item.optInt("unread"),
+                item.optString("last_activity"))
+        }
+    }
+
     /** POST /api/threads with reuse_dm — opens (or reopens) the 1:1. */
     fun openDm(agentId: String): String {
         val body = JSONObject()
@@ -198,30 +193,12 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         return parseMessages(arr)
     }
 
-    /** Full thread history for the chat panel (newest last). */
-    fun history(threadId: String, limit: Int = 300): List<Message> {
-        val arr = JSONObject(request("GET",
-            "/api/threads/$threadId/messages?limit=$limit"))
-            .getJSONArray("messages")
-        return parseMessages(arr)
-    }
+    data class HistoryPage(val messages: List<Message>, val hasMore: Boolean)
 
-    /** GET /api/files/download?path=…[&worker=…] → raw bytes. The
-     *  desktop contract: attachment "path" is "/workspace/<rel>", the
-     *  endpoint wants the workspace-relative form. */
-    fun downloadFile(att: JSONObject): ByteArray {
-        var rel = att.optString("path", "")
-        if (rel.startsWith("/workspace/")) rel = rel.removePrefix("/workspace/")
-        val name = att.optString("name", "file")
-        if (rel.isEmpty()) rel = "attachments/$name"
-        val worker = att.optString("worker", "")
-        val path = "/api/files/download?path=" +
-            URLEncoder.encode(rel, "UTF-8") +
-            if (worker.isEmpty()) "" else "&worker=" + URLEncoder.encode(worker, "UTF-8")
-        // 2026-10-23: 60s default read timeout truncated 50MB+ video
-        // downloads through the hub relay (measured 37s for 51.6MB — too
-        // close). Files get 10 minutes.
-        return requestBytes("GET", path, readTimeoutMs = 600_000)
+    fun history(threadId: String, before: String? = null): HistoryPage {
+        val cursor = if (before == null) "" else "&before=" + URLEncoder.encode(before, "UTF-8")
+        val page = JSONObject(request("GET", "/api/threads/$threadId/messages?limit=300$cursor"))
+        return HistoryPage(parseMessages(page.getJSONArray("messages")), page.optBoolean("has_more"))
     }
 
     /** Stream a file download straight to disk (no whole-file memory
@@ -276,7 +253,7 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         var error = ""
         var partial = ""
         var cancelling = false
-        var steerTask = ""
+        val steerable = mutableListOf<String>()
         val turns = obj.optJSONArray("turns")
         if (turns != null) {
             for (i in 0 until turns.length()) {
@@ -285,14 +262,14 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
                 // still true — only a LIVE cancelling turn means "dying".
                 if (t.optBoolean("cancelling", false) &&
                         !t.optBoolean("done", false)) cancelling = true
-                if (t.optBoolean("can_steer")) steerTask = t.optString("task_id")
+                if (t.optBoolean("can_steer")) steerable.add(t.optString("task_id"))
                 val e = t.optString("error", "")
-                if (e.isNotEmpty()) { error = e; break }
+                if (error.isEmpty() && e.isNotEmpty()) error = e
                 if (partial.isEmpty()) partial = t.optString("partial", "")
             }
         }
         return Activity(busy = obj.optBoolean("busy", false), error = error,
-                        partial = partial, cancelling = cancelling, steerTask = steerTask)
+                        partial = partial, cancelling = cancelling, steerTask = steerable.singleOrNull().orEmpty())
     }
 
     /** POST /api/threads/:id/cancel — best effort. */

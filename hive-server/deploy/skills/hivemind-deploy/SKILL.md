@@ -2,7 +2,7 @@
 name: hivemind-deploy
 description: "Use whenever planning, deploying, upgrading, verifying or rolling back HiveMind, Hive Mind, hive-server on leestrippai.com, the AerynOS host worker, the single Podman CLI teammate, the GTK desktop launcher, or the Android phone APK. Includes the USB reminder and shared HAProxy preflight."
 metadata:
-  version: "3.4.3"
+  version: "3.4.4"
 ---
 
 # HiveMind deployment
@@ -133,6 +133,16 @@ podman exec --user hive "$agent" sh -ec '
 - On Android test a tap on the name and avatar, long-press for voice
   selection and the settings gear. Check the thinking level list against
   the selected CLI model. Do not save test changes or record audio.
+- Run `test_http_keepalive`. On a single authenticated HTTPS connection,
+  fetch a populated conversation, poll `?after=<last-id>` and fetch
+  `?limit=300` again. Confirm the historical messages still appear.
+  A new connection per request can hide stale query parameters.
+- On Android check **Threads** on the roster and in chat. Compare with
+  the hub list and open a non-default conversation. Verify Talk still
+  opens the default DM through its bubble. For authorized image tests,
+  check arrival while the chat stays open, tap to enlarge, and compare
+  cached bytes with the worker file. See `-e imageThread` in the Android
+  README. A sandbox link or a text acknowledgement alone is insufficient.
 - Keep the bundled Kokoro GGUF, eSpeak-ng data, audio.cpp and JNI libraries
   in the APK. Verify offline speech with the on-device test in `hive-android/README.md`
   when device playback is in scope. Warn Lee before playback. Confirm that

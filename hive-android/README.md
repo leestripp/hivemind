@@ -1,7 +1,8 @@
 # hive-android — HiveMind Voice
 
-Select a teammate, speak or type in the same DM and review the reply
-there later. The app uses the [hub API](../docs/api.md) independently of
+Tap a teammate to talk. Tap the chat bubble for the default DM.
+Open **Threads** on the roster or inside chat for the full conversation
+list, including groups, routines and additional chats with the same agent. The app uses the [hub API](../docs/api.md) independently of
 the teammate's CLI engine. See the [Android guide](../docs/android.md).
 
 - **STT** uses on-device whisper.cpp. AudioRecord feeds tiny.en for live
@@ -173,3 +174,14 @@ The server's default bind address is loopback.
   eSpeak-ng, and models are fetched/vendored for the app; retain their
   respective upstream licenses. The app shell otherwise uses framework Views,
   org.json, and kotlin-stdlib.
+
+### Selected-thread image check
+
+With the test APK installed, set `THREAD_ID` to an approved test conversation
+whose newest messages include an image. This silent test opens that thread,
+marks it read, checks history after a live poll, and waits for an inline
+drawable. It sends no messages. Expect `Thread history and inline image passed`.
+
+```sh
+adb shell am instrument -w -e imageThread "$THREAD_ID" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```

@@ -33,16 +33,22 @@ import java.util.Locale
  * via /api/files/download, cached under cacheDir/attachments/.
  */
 class ChatPanel(
-    private val activity: VoiceActivity,
+    private val activity: android.app.Activity,
     private val api: ApiClient,
-    private val threadId: String,
+    val threadId: String,
     private val agentName: String,
     private val list: ListView,
 ) {
     private val ui = Handler(Looper.getMainLooper())
     private val messages = mutableListOf<ApiClient.Message>()
     private val adapter = ChatAdapter()
-    @Volatile private var refreshing = false
+    private val notice = activity.findViewById<TextView>(R.id.chatNotice)
+    private var visible = false
+    private var refreshing = false
+    private var queued = false
+    private var hasOlder = false
+    private val poll = Runnable { refresh() }
+    private val downloads = mutableMapOf<File, MutableList<(Result<File>) -> Unit>>()
 
     init {
         list.adapter = adapter
@@ -98,41 +104,21 @@ class ChatPanel(
             Log.i(TAG, "open already in flight, ignored: $name")
             return
         }
-        Log.i(TAG, "open attachment: $name")
-        // 2026-10-23: surface download failures. Before this a failed
-        // download (worker size cap, timeout) was a lone logcat line —
-        // lee tapped and NOTHING happened, no toast, no error.
-        ui.post { toast("Downloading $name\u2026") }
-        Thread {
-            try {
-                val cache = cacheFile(att)
-                if (!cache.exists() || cache.length() == 0L) {
-                    api.downloadToFile(att, cache)
-                }
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext in setOf("mp4", "webm", "mov", "mkv", "3gp"))
-                    Thread {
-                        frameVideoThumb(cache,
-                            java.io.File(cache.absolutePath + ".thumb.png"))
-                    }.start()
-                ui.post {
-                    opening.remove(key)
-                    when (ext) {
-                        "mp4", "webm", "mov", "mkv", "3gp" -> playVideo(cache)
-                        "flac", "mp3", "wav", "ogg", "m4a", "aac", "opus" -> playAudio(cache, name)
-                        else -> showImage(cache)
+        if (!cacheFile(att).isFile) toast("Downloading $name…")
+        download(att) { result ->
+            opening.remove(key)
+            if (!visible) return@download
+            result.onSuccess { cache ->
+                when (name.substringAfterLast('.', "").lowercase()) {
+                    "mp4", "webm", "mov", "mkv", "3gp" -> {
+                        Thread { frameVideoThumb(cache, File(cache.absolutePath + ".thumb.png")) }.start()
+                        playVideo(cache)
                     }
+                    "flac", "mp3", "wav", "ogg", "m4a", "aac", "opus" -> playAudio(cache, name)
+                    else -> showImage(cache)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "attachment download failed: ${e.message}")
-                ui.post {
-                    opening.remove(key)
-                    val why = if (e is ApiException && e.code == 400)
-                        "file too large" else (e.message ?: "download failed")
-                    toast("Couldn't download $name ($why)")
-                }
-            }
-        }.start()
+            }.onFailure { toast("Couldn’t download $name. Tap to retry.") }
+        }
     }
 
     /** Extract + save a video poster frame from a LOCAL file. Caller
@@ -165,24 +151,87 @@ class ChatPanel(
         android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show()
     }
 
-    /** Reload full history (bg). Safe to call from the poll loop on
-     *  every new message — coalesced by [refreshing]. */
-    fun refresh() {
-        if (refreshing) return
+    // The voice loop can consume messages during narration. The visible
+    // transcript owns its own cursor, including attachment-only events.
+    fun start() {
+        if (visible) return
+        visible = true
+        refresh()
+    }
+
+    fun stop() {
+        visible = false
+        ui.removeCallbacks(poll)
+    }
+
+    fun refresh(older: Boolean = false) {
+        if (!visible) return
+        ui.removeCallbacks(poll)
+        if (refreshing) {
+            queued = true
+            return
+        }
         refreshing = true
+        val after = messages.lastOrNull()?.id
+        val before = if (older) messages.firstOrNull()?.id else null
+        if (after == null || older) showNotice("Loading messages…")
         Thread {
-            try {
-                val hist = api.history(threadId)
-                ui.post {
-                    messages.clear()
-                    messages.addAll(hist)
-                    adapter.notifyDataSetChanged()
-                    if (hist.isNotEmpty()) list.setSelection(hist.size - 1)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "history failed: ${e.message}")
-            } finally {
+            val result = runCatching {
+                if (after == null || older) api.history(threadId, before)
+                else ApiClient.HistoryPage(api.messagesAfter(threadId, after), false)
+            }
+            ui.post {
                 refreshing = false
+                if (!visible || activity.isDestroyed || activity.isFinishing) return@post
+                result.onSuccess { page ->
+                    if (after == null || older) hasOlder = page.hasMore
+                    if (page.messages.isNotEmpty()) {
+                        val follow = messages.isEmpty() || list.lastVisiblePosition >= messages.lastIndex
+                        val anchor = list.firstVisiblePosition
+                        val top = list.getChildAt(0)?.top ?: 0
+                        if (older) messages.addAll(0, page.messages) else messages.addAll(page.messages)
+                        adapter.notifyDataSetChanged()
+                        if (older) list.setSelectionFromTop(anchor + page.messages.size, top)
+                        else {
+                            if (follow) list.setSelection(messages.lastIndex)
+                            Thread { runCatching { api.markRead(threadId) } }.start()
+                        }
+                    }
+                    when {
+                        messages.isEmpty() -> showNotice("No messages yet")
+                        hasOlder -> showNotice("Load earlier messages", true)
+                        else -> showNotice("")
+                    }
+                }.onFailure {
+                    showNotice("Couldn’t load messages · Tap to retry", older)
+                }
+                ui.postDelayed(poll, if (queued) 0L else 1800L)
+                queued = false
+            }
+        }.start()
+    }
+
+    private fun showNotice(value: String, older: Boolean = false) {
+        notice.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+        notice.text = value
+        notice.setOnClickListener { if (!refreshing) refresh(older) }
+    }
+
+    // ListView measures and binds a row more than once. Share one download
+    // between those views and a tap while the preview is still loading.
+    private fun download(att: JSONObject, done: (Result<File>) -> Unit) {
+        val file = cacheFile(att)
+        val waiters = downloads.getOrPut(file) { mutableListOf() }
+        waiters.add(done)
+        if (waiters.size > 1) return
+        Thread {
+            val result = runCatching {
+                if (!file.isFile || file.length() == 0L) api.downloadToFile(att, file)
+                file
+            }
+            ui.post {
+                downloads.remove(file)
+                if (!activity.isDestroyed && !activity.isFinishing) waiters.forEach { it(result) }
             }
         }.start()
     }
@@ -209,10 +258,11 @@ class ChatPanel(
             }
             val isUser = m.senderKind == "user"
             row.gravity = if (isUser) Gravity.END else Gravity.START
-            val who = if (isUser) "You" else agentName
+            val who = if (isUser) "You" else m.senderLabel.ifBlank { agentName }
             row.addView(centered("$who · ${shortTime(m.createdAt)}",
                 Color.parseColor("#7A8A99"), 11f))
-            if (m.body.isNotBlank()) row.addView(bubble(m.body, isUser))
+            if (m.body.isNotBlank() && !(m.attachments.length() > 0 && m.body == "*(attached a file)*"))
+                row.addView(bubble(m.body, isUser))
             for (i in 0 until m.attachments.length()) {
                 val att = m.attachments.getJSONObject(i)
                 val av = attachmentView(att, isUser)
@@ -257,38 +307,40 @@ class ChatPanel(
             val name = att.optString("name", "file")
             val ext = name.substringAfterLast('.', "").lowercase()
             return when (ext) {
-                "jpg", "jpeg", "png", "webp", "gif", "bmp" -> imageView(att, name, isUser)
+                "jpg", "jpeg", "png", "webp", "gif", "bmp" -> imageView(att, name)
                 "mp4", "webm", "mov", "mkv", "3gp" -> inlineVideo(att, name, isUser)
                 "flac", "mp3", "wav", "ogg", "m4a", "aac", "opus" -> audioCard(att, name, isUser)
                 else -> fileChip(att, name, isUser)
             }
         }
 
-        private fun imageView(att: JSONObject, name: String, isUser: Boolean): ImageView {
-            val iv = ImageView(activity).apply {
-                adjustViewBounds = true
-                val max = (activity.resources.displayMetrics.widthPixels * 0.72f).toInt()
-                layoutParams = LinearLayout.LayoutParams(max, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    .apply { gravity = Gravity.CENTER_HORIZONTAL }   // lee: center media
+        private fun imageView(att: JSONObject, name: String): View {
+            val width = (activity.resources.displayMetrics.widthPixels * 0.72f).toInt()
+            val frame = android.widget.FrameLayout(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(width, width).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                setBackgroundColor(Color.parseColor("#101820"))
+            }
+            val label = centered("Downloading image…", Color.parseColor("#33D6E8"))
+            frame.addView(label, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+            val image = ImageView(activity).apply {
+                contentDescription = name
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
-            val cache = cacheFile(att)
-            if (cache.exists() && cache.length() > 0) {
-                iv.setImageBitmap(BitmapFactory.decodeFile(cache.absolutePath))
-            } else {
-                Thread {
-                    try {
-                        val bytes = api.downloadFile(att)
-                        cache.parentFile?.mkdirs()
-                        cache.writeBytes(bytes)
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ui.post { iv.setImageBitmap(bmp) }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "image download failed: ${e.message}")
-                    }
-                }.start()
+            frame.addView(image)
+            download(att) { result ->
+                result.onSuccess { file ->
+                    Thread {
+                        val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        ui.post {
+                            if (bmp != null) {
+                                label.visibility = View.GONE
+                                image.setImageBitmap(bmp)
+                            } else label.text = "Image unavailable"
+                        }
+                    }.start()
+                }.onFailure { label.text = "Download failed · Tap to retry" }
             }
-            return iv
+            return frame
         }
 
         /** Embedded video preview = thumbnail bitmap + ▶ overlay

@@ -74,6 +74,9 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+        findViewById<Button>(R.id.threadsButton).setOnClickListener {
+            startActivity(Intent(this, ThreadsActivity::class.java))
+        }
         // Each card handles its own gestures alongside its settings button.
         list.itemsCanFocus = true
     }

@@ -105,8 +105,12 @@ def check_tools(sock, call=False):
     assert metadata["type"] == "text" and "data_uri" not in json.loads(metadata["text"])
     assert image["type"] == "image" and image["mimeType"] == "image/jpeg"
     assert base64.b64decode(image["data"], validate=True).startswith(bytes.fromhex("ffd8"))
-    Path("fixture.txt").write_text("hello")
-    tool("attach_file", {"path": "fixture.txt"})
+    for unsafe in ("sandbox:/mnt/data/fixture.jpg", "sandbox:/workspace/../fixture.jpg"):
+        assert rpc("tools/call", {"name": "attach_file", "arguments": {"path": unsafe}})["isError"]
+    path = "sandbox:/workspace/fixture.jpg" if (Path.home() / "resumed").exists() else "fixture.jpg"
+    result = json.loads(tool("attach_file", {"path": path}))
+    copy = Path("attachments/tid/outgoing") / result["attached"]
+    assert copy.read_bytes() == icon.read_bytes()
 
 
 def fake_rpc(engine):
@@ -151,9 +155,9 @@ def fake_rpc(engine):
             reply({"thread": {"id": thread, "cwd": os.getcwd()}})
         elif method in ("thread/start", "thread/resume"):
             assert p["cwd"] == os.getcwd()
-            assert "External Content and Secrets" in p.get(
-                "systemPrompt", p.get("developerInstructions")
-            )
+            instructions = p.get("systemPrompt", p.get("developerInstructions"))
+            assert "External Content and Secrets" in instructions
+            assert "attach_file" in instructions and "sandbox:" in instructions
             if engine == "icarus":
                 assert Path(".daedalus/daedalus-" + p["branch"]).is_dir()
                 sock = p["desktopMcpSocket"]
@@ -223,7 +227,9 @@ def fake_rpc(engine):
 
 def fake_kimi():
     home = Path(os.environ["KIMI_CODE_HOME"])
-    assert "External Content and Secrets" in (home / "agents/hivemind.md").read_text()
+    instructions = (home / "agents/hivemind.md").read_text()
+    assert "External Content and Secrets" in instructions
+    assert "attach_file" in instructions and "sandbox:" in instructions
     sock = json.loads((home / "mcp.json").read_text())["mcpServers"]["hivemind"][
         "args"
     ][-1]
@@ -459,6 +465,8 @@ def test(engine):
                             if f["ev"] == "delta":
                                 partial += f["text"]
                             if f["ev"] == "attachment":
+                                assert f["task"] == task and f["thread_id"] == "tid"
+                                assert f["name"].endswith(".jpg")
                                 attachments += 1
                             if f["ev"] == "usage":
                                 assert f["task"] == task

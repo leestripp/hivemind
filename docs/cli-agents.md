@@ -228,3 +228,17 @@ a loopback-only simulated model. Pass individual engine names to limit
 the test. It checks queued work, steering, source-thread routing, session
 resume and a hub crash during generation. The default CTest driver fixtures
 need no installed CLI or provider account.
+
+## Generated images in a thread
+
+`read_image` supplies image content to a vision-capable CLI. For delivery
+to the user, save the generated artifact under the workspace and call
+`attach_file`. The tool accepts a workspace path or a literal
+`sandbox:/workspace/…` path for the same file. A remote sandbox link
+alone cannot supply bytes. The CLI must first export the generated file
+to the local workspace. Ordinary reply text never authorizes an upload.
+
+The worker stages the file in the originating thread and the hub stores
+its attachment metadata. Android downloads it on demand through the
+authenticated `/api/files/download` route and caches an inline preview.
+Tap the preview to zoom. A first download requires the worker online.

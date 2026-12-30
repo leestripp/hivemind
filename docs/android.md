@@ -4,6 +4,22 @@ The [Android app](../hive-android/README.md) uses the [hub API](api.md)
 for roster, voice transcripts, text, activity and media. Speech processing
 runs on the device. CLI accounts and model execution stay on workers.
 
+## Finding a conversation or image
+
+Tap **Threads** on the roster or at the top of chat. The list comes from
+the hub and shows all conversations in activity order, including additional
+one-to-one chats, groups and routines. Pick the title to open that exact
+conversation. The thread screen is text-only. **Back** returns to the list.
+**Send** and **Steer** act on the displayed thread. Steer requires one
+unambiguous active target. An unavailable thread never redirects a typed
+message into the default chat.
+
+Tapping an agent still opens **Talk**. Its chat bubble opens the default
+one-to-one conversation. Messages and attachments update independently
+of narration. Tap an image to enlarge it. **Load earlier messages** pages
+backward in conversations with more than 300 messages. The first download
+needs the worker online. See [generated images](cli-agents.md#generated-images-in-a-thread).
+
 ## Per-agent settings
 
 Tap an online agent’s name or avatar to open voice, then tap Chat for text.
@@ -83,7 +99,7 @@ playback cancels the turn and starts a fresh recording. See the
 - **Text chat** — chat icon right of TALK opens the full thread over the
   halo (the voice session stays active underneath). The composer offers Send and Steer alongside message
   history. BACK or the top-left arrow returns to voice. Agent
-  attachments render inline: images center-cropped thumbnails, videos as
+  attachments render inline: images fitted to the preview, videos as
   thumbnail + ▶, audio as cards (large ▶ + filename + size). Tap for the
   fullscreen viewers.
 - **Fullscreen media** — one in-activity overlay hosts the viewers:

@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+    <!-- Full chat panel (toggled by the bottom mode bar). Covers the
+         sphere; own opaque background so the conversation is readable. -->
+    <LinearLayout
+        android:id="@+id/chatPanel"
+        android:orientation="vertical"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg"
+        android:paddingTop="24dp"
+        android:visibility="gone">
+
+        <!-- Standard app bar: back arrow top-left (lee 2026-10-14:
+             "back button with arrow at the top left like other Android
+             apps" — replaces the bottom mode bar in chat). -->
+        <LinearLayout
+            android:orientation="horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:paddingStart="8dp">
+
+            <ImageButton
+                android:id="@+id/chatBackButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Back to voice"
+                android:src="@drawable/ic_arrow_back" />
+
+            <TextView
+                android:id="@+id/chatTitle"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:textColor="@color/text"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+            <Button
+                android:id="@+id/threadsButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="@string/threads"
+                android:textAllCaps="false"
+                android:textColor="@color/cyan"
+                android:background="?android:attr/selectableItemBackground" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/chatUsage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:gravity="center"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp"
+            android:lineSpacingExtra="3dp"
+            android:textColor="@color/text"
+            android:textSize="13sp"
+            android:background="?android:attr/selectableItemBackground"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/chatNotice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:padding="10dp"
+            android:textColor="@color/cyan"
+            android:visibility="gone" />
+
+        <ListView
+            android:id="@+id/chatList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="6dp"
+            android:padding="12dp"
+            android:paddingBottom="8dp"
+            android:clipToPadding="false"
+            android:stackFromBottom="true"
+            android:transcriptMode="normal" />
+        <LinearLayout
+            android:orientation="horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:gravity="center_vertical">
+            <EditText
+                android:id="@+id/chatDraft"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:maxLines="4"
+                android:hint="Message"
+                android:inputType="textCapSentences|textMultiLine"
+                android:textColorHint="@color/dim"
+                android:textColor="@color/text" />
+            <Button
+                android:id="@+id/chatSteer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Steer"
+                android:enabled="false" />
+            <Button
+                android:id="@+id/chatSend"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Send" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Fullscreen media overlay (image zoom / video player). Sits above
+         the chat panel; an in-activity view has no window manager in the
+         way (dialogs stayed floating top-third windows on this device). -->
+    <FrameLayout
+        android:id="@+id/mediaOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+
+</FrameLayout>

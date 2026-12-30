@@ -27,6 +27,9 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".ThreadsActivity" android:exported="false" />
+        <activity android:name=".ThreadChatActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".VoiceActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".VoicePickerActivity" android:exported="false"

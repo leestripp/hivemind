@@ -10,10 +10,12 @@ import java.util.concurrent.TimeUnit
  * The haloAgent option opens a real DM. See hive-android/README.md. */
 class KokoroSmokeTest : Instrumentation() {
     private var silentPlayback = false
+    private var thread: String? = null
     private var usageOnly = false
     private var haloAgent: String? = null
 
     override fun onCreate(arguments: Bundle?) {
+        thread = arguments?.getString("imageThread")
         haloAgent = arguments?.getString("haloAgent")
         silentPlayback = arguments?.getString("check") == "playback"
         usageOnly = arguments?.getString("check") == "usage"
@@ -22,10 +24,11 @@ class KokoroSmokeTest : Instrumentation() {
     }
 
     override fun onStart() {
-        if (usageOnly || silentPlayback || haloAgent != null) {
+        if (usageOnly || silentPlayback || haloAgent != null || thread != null) {
             var outcome = Result.failure<String>(IllegalStateException())
             val agent = haloAgent
-            if (silentPlayback) outcome = runCatching { checkPlayback(targetContext) }
+            if (thread != null) outcome = runCatching { checkImageThread(requireNotNull(thread)) }
+            else if (silentPlayback) outcome = runCatching { checkPlayback(targetContext) }
             else if (agent != null) outcome = runCatching { checkHalo(agent) }
             else runOnMainSync { outcome = runCatching { checkUsageLayout(targetContext) } }
             finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
