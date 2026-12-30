@@ -12,6 +12,7 @@ macro(hive_worker_test name)
 endmacro()
 
 hive_worker_test(test_fleet)
+hive_worker_test(test_video_range)
 
 # Fresh workspace seeding creates only .agents/skills and never clobbers content.
 hive_worker_test(test_workspace_seed)

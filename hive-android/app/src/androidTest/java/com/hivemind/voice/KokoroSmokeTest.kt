@@ -9,12 +9,20 @@ import java.util.concurrent.TimeUnit
 /** Opt-in device checks. The default plays two fixed phrases offline.
  * The haloAgent option opens a real DM. See hive-android/README.md. */
 class KokoroSmokeTest : Instrumentation() {
+    private var cancelShare = false
+    private var sharePath: String? = null
+    private var videoPath: String? = null
+    private var videoWorker: String? = null
     private var silentPlayback = false
     private var thread: String? = null
     private var usageOnly = false
     private var haloAgent: String? = null
 
     override fun onCreate(arguments: Bundle?) {
+        cancelShare = arguments?.getString("cancelShare") == "true"
+        sharePath = arguments?.getString("sharePath")
+        videoPath = arguments?.getString("videoPath")
+        videoWorker = arguments?.getString("videoWorker")
         thread = arguments?.getString("imageThread")
         haloAgent = arguments?.getString("haloAgent")
         silentPlayback = arguments?.getString("check") == "playback"
@@ -24,10 +32,16 @@ class KokoroSmokeTest : Instrumentation() {
     }
 
     override fun onStart() {
-        if (usageOnly || silentPlayback || haloAgent != null || thread != null) {
+        if (sharePath != null || videoPath != null || usageOnly || silentPlayback || haloAgent != null || thread != null) {
             var outcome = Result.failure<String>(IllegalStateException())
             val agent = haloAgent
-            if (thread != null) outcome = runCatching { checkImageThread(requireNotNull(thread)) }
+            if (sharePath != null) outcome = runCatching {
+                checkVideo(requireNotNull(sharePath), requireNotNull(videoWorker), share = true, cancelShare = cancelShare)
+            }
+            else if (videoPath != null) outcome = runCatching {
+                checkVideo(requireNotNull(videoPath), requireNotNull(videoWorker))
+            }
+            else if (thread != null) outcome = runCatching { checkImageThread(requireNotNull(thread)) }
             else if (silentPlayback) outcome = runCatching { checkPlayback(targetContext) }
             else if (agent != null) outcome = runCatching { checkHalo(agent) }
             else runOnMainSync { outcome = runCatching { checkUsageLayout(targetContext) } }

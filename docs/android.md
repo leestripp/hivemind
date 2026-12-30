@@ -20,6 +20,24 @@ of narration. Tap an image to enlarge it. **Load earlier messages** pages
 backward in conversations with more than 300 messages. The first download
 needs the worker online. See [generated images](cli-agents.md#generated-images-in-a-thread).
 
+## Share an image or video
+
+Tap **Share** below the attachment or at the top right of its viewer.
+Choose the destination in the Android share sheet. Compatible apps and
+attachment limits depend on the device, messaging service and media type.
+
+Pictures use the cached original when available. Watching a video still
+streams on demand. Sharing a video pauses playback and fetches the complete
+file in bounded ranges into private cache. Cancel or leave the app during
+preparation to discard the partial copy. An offline worker can prevent sharing.
+
+AndroidX `FileProvider` grants temporary read access to one `content://` URI.
+Only `cacheDir/shared-media/` is configured. The intent carries the file,
+its display name and media type. No worker URL, token or chat text is attached.
+The app removes staged files older than 24 hours at launch and before another
+share. Android may reclaim cache earlier. The destination app controls any
+copy it saves or sends.
+
 ## Per-agent settings
 
 Tap an online agent’s name or avatar to open voice, then tap Chat for text.
@@ -100,7 +118,7 @@ playback cancels the turn and starts a fresh recording. See the
   halo (the voice session stays active underneath). The composer offers Send and Steer alongside message
   history. BACK or the top-left arrow returns to voice. Agent
   attachments render inline: images fitted to the preview, videos as
-  thumbnail + ▶, audio as cards (large ▶ + filename + size). Tap for the
+  a Stream card with ▶, audio as cards (large ▶ + filename + size). Tap for the
   fullscreen viewers.
 - **Fullscreen media** — one in-activity overlay hosts the viewers:
   pinch-zoom/pan image viewer (fit-centre on open), a TextureView video
@@ -149,10 +167,15 @@ retry if Android presents the notification again.
   download (one in-flight open per attachment). MediaController shows on
   single-tap only — shown controllers eat BACK.
 - **Attachment cache** — cacheDir/attachments/<thread>/<pathhash>-<name>;
-  downloads buffer fully in memory before write (no partial files).
+  image and audio downloads use a temporary file and rename on completion. Video playback
+  uses a seekable `MediaDataSource` with four 512 KiB blocks in RAM. Tap
+  the card to play, tap the picture for pause and seek controls, and close
+  the viewer or leave chat to stop. Only a previously saved file can supply
+  a poster before playback. The worker must stay online. Codec support
+  depends on the device. See [video playback](api.md#video-playback).
 
-- **Kotlin shell** — framework Views, org.json, kotlin-stdlib, no
-  AndroidX. Native code does the interesting work: `libsphere.so` (GL
+- **Kotlin shell** — framework Views, org.json, kotlin-stdlib and AndroidX
+  Core for FileProvider. Native code does the interesting work: `libsphere.so` (GL
   renderer), whisper.cpp STT, and audio.cpp/Kokoro synthesis through
   JNI. Native libraries/models are bundled for arm64-v8a and x86_64.
   `KokoroTts` loads libc++_shared, the no-op pcaudio stub, eSpeak-ng,

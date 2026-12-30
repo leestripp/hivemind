@@ -4,6 +4,8 @@
 #include "hivemind/WorkerChannel.h"
 
 #include "hivemind/Files.h"
+#include "hivemind/VideoRange.h"
+#include "crypto/Crypto.h"
 #include "hivemind/ServerConfig.h"
 #include "hivemind/ThreadStore.h"
 #include "hivemind/routes/RouteUtil.h"
@@ -189,6 +191,66 @@ void register_file_routes(OmniNet::HTTP::Server& server,
             // A manual UI refresh reuses this URL. Do not let a browser or
             // intermediary replay a directory listing from before a change.
             resp.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        });
+
+    server.get("/api/files/video",
+        [&agents, wchannel](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+            using namespace hivemind::video;
+            const auto rel = req.queryParameter("path", "");
+            const auto mime = mime_type(rel);
+            const auto range = parse_range(req.header("Range").value_or(""));
+            if (mime.empty() || !range) {
+                send_error(resp, 400, "expected video attachment and explicit range up to 512 KiB");
+                return;
+            }
+            const auto worker = pick_worker(wchannel, agents, req.queryParameter("worker", ""));
+            if (!worker) { send_error(resp, 503, "worker offline"); return; }
+            std::string version;
+            if (auto tag = req.header("If-Match")) {
+                if (tag->size() < 3 || tag->size() > 128 || tag->front() != '"' || tag->back() != '"') {
+                    send_error(resp, 400, "invalid video revision"); return;
+                }
+                version = tag->substr(1, tag->size() - 2);
+            }
+            try {
+                auto reply = wchannel->video_range(*worker, rel, range->offset, range->length, version);
+                const auto status = reply.value("status", 502);
+                const int64_t total = reply.value("size", int64_t{0});
+                if (status == 416 && total >= 0) {
+                    send_error(resp, 416, "outside video");
+                    resp.setHeader("Content-Range", "bytes */" + std::to_string(total));
+                    return;
+                }
+                if (status != 206) {
+                    const int code = status == 404 || status == 412 || status == 501 ||
+                                     status == 503 || status == 504 ? status : 502;
+                    send_error(resp, code, "video unavailable"); return;
+                }
+                const auto tag = reply.at("version").get<std::string>();
+                const auto& data = reply.at("data").get_ref<const std::string&>();
+                if (tag.empty() || tag.size() > 126 || tag.find_first_not_of("0123456789-") != tag.npos ||
+                    (!version.empty() && version != tag) || total <= range->offset ||
+                    std::ssize(data) > ((range->length + 2) / 3) * 4) {
+                    send_error(resp, 502, "invalid video response"); return;
+                }
+                auto bytes = OmniNet::Crypto::base64Decode(data);
+                const auto count = std::min(range->length, total - range->offset);
+                if (!bytes || std::ssize(*bytes) != count) {
+                    send_error(resp, 502, "short video response"); return;
+                }
+                resp.setStatus(206);
+                resp.setContentType(mime);
+                resp.setHeader("Accept-Ranges", "bytes");
+                resp.setHeader("Cache-Control", "private, no-store");
+                resp.setHeader("X-Content-Type-Options", "nosniff");
+                resp.setHeader("ETag", '"' + tag + '"');
+                resp.setHeader("Content-Range", "bytes " + std::to_string(range->offset) + "-" +
+                    std::to_string(range->offset + count - 1) + "/" + std::to_string(total));
+                resp.setBody(std::move(*bytes));
+                apply_cors(resp);
+            } catch (const nlohmann::json::exception&) {
+                send_error(resp, 502, "malformed video response");
+            }
         });
 
     server.get("/api/files/download",

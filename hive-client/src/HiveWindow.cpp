@@ -126,7 +126,7 @@ const char* kCss = R"(
 .hv-prompt-frame textview { padding: 6px; }
 .error { color: @error_color; }
 .hv-video-play { background: #d93025; color: white; border-radius: 32px;
-                 min-width: 64px; min-height: 64px; padding: 0; font-size: 28px; }
+                 min-width: 96px; min-height: 48px; padding: 0 18px; font-size: 18px; }
 .hv-video-play:hover { background: #b3261e; }
 .hv-unread-dot { color: @accent_color; font-weight: bold; }
 .hv-group-header { font-weight: bold; }
@@ -2699,7 +2699,7 @@ void HiveWindow::ensure_chat_tts() {
         continue;
         }
         if (ext == ".mp4" || ext == ".mkv" || ext == ".webm" ||
-        ext == ".mov" || ext == ".avi" || ext == ".m4v") {
+        ext == ".mov" || ext == ".avi" || ext == ".m4v" || ext == ".3gp") {
         auto* holder = Gtk::make_managed<Gtk::Box>(
         Gtk::Orientation::VERTICAL, 4);
         box->append(*holder);
@@ -2714,7 +2714,7 @@ void HiveWindow::ensure_chat_tts() {
         external->add_css_class("flat");
         external->add_css_class("hv-dl");
         external->set_tooltip_text("Open " + name +
-        " in the desktop's default video player");
+        " after downloading the full video to the desktop cache");
         const std::string tid = current_thread_;
         external->signal_clicked().connect([this, a, tid, external] {
         open_file_attachment(external, a, tid);
@@ -3247,9 +3247,8 @@ nlohmann::json HiveWindow::ui_play_attachment(const std::string& name) {
 }
 
 // -- Phase E: video attachments ------------------------------------------
-// Same download/cache pattern as images. The paused Gtk::Video has a
-// clear red play overlay and never autoplays. External-player and Download
-// actions share a centred row below the player.
+// Inline video pulls bounded ranges only on Play. External-player and
+// Download remain explicit whole-file actions.
 
 void HiveWindow::stop_active_video() {
     // Clear the identity first: changing playbin state posts bus messages,
@@ -3272,8 +3271,9 @@ void HiveWindow::stop_active_video() {
 
 void HiveWindow::play_video(Gtk::Stack* stack, Gtk::Overlay* overlay,
                             Gtk::Button* play, Gtk::Button* chip,
-                            const std::string& file, const std::string& name) {
+                            const nlohmann::json& attachment) {
     if (!stack || !overlay || !play || !chip) return;
+    const auto name = attachment.value("name", "video");
     if (active_video_stack_ == stack && active_video_media_) {
         active_video_media_->toggle_pause();
         play->set_visible(!active_video_media_->playing());
@@ -3289,7 +3289,7 @@ void HiveWindow::play_video(Gtk::Stack* stack, Gtk::Overlay* overlay,
             std::fprintf(stderr, "[hive-client] video unavailable: %s\n",
                          active_video_media_->last_error().c_str());
             active_video_media_.reset();
-            if (overlay->get_parent()) overlay->unparent();
+            overlay->set_visible(false);
             chip->set_visible(true);
             return;
         }
@@ -3315,8 +3315,7 @@ void HiveWindow::play_video(Gtk::Stack* stack, Gtk::Overlay* overlay,
             auto* failed_overlay = active_video_overlay_;
             auto* failed_chip = active_video_chip_;
             stop_active_video();
-            if (failed_overlay && failed_overlay->get_parent())
-                failed_overlay->unparent();
+            if (failed_overlay) failed_overlay->set_visible(false);
             if (failed_chip) failed_chip->set_visible(true);
         });
     }
@@ -3329,13 +3328,12 @@ void HiveWindow::play_video(Gtk::Stack* stack, Gtk::Overlay* overlay,
     active_video_play_ = play;
     active_video_chip_ = chip;
     stack->set_visible_child("player");
-    active_video_media_->play(file);
+    active_video_media_->play(api_.video_source(attachment));
     play->set_visible(!active_video_media_->playing());
 }
 
-void HiveWindow::show_video_widget(Gtk::Box* holder, const std::string& file,
-                                   const std::string& name) {
-    namespace fs = std::filesystem;
+void HiveWindow::load_video_attachment(Gtk::Box* holder, const nlohmann::json& att) {
+    const auto name = att.value("name", "video");
     auto* overlay = Gtk::make_managed<Gtk::Overlay>();
     overlay->set_halign(Gtk::Align::CENTER);
     holder->append(*overlay);
@@ -3349,26 +3347,44 @@ void HiveWindow::show_video_widget(Gtk::Box* holder, const std::string& file,
     stack->add(*poster_view, "poster");
     overlay->set_child(*stack);
 
-    auto* play = Gtk::make_managed<Gtk::Button>("▶");
+    auto* play = Gtk::make_managed<Gtk::Button>("▶ Stream");
     play->add_css_class("hv-video-play");
     play->set_halign(Gtk::Align::CENTER);
     play->set_valign(Gtk::Align::CENTER);
     play->set_tooltip_text("Play " + name);
     overlay->add_overlay(*play);
 
-    auto* chip = Gtk::make_managed<Gtk::Button>("attachment: " + name);
+    auto* chip = Gtk::make_managed<Gtk::Button>("Stream unavailable · Retry");
     chip->add_css_class("flat");
     chip->set_halign(Gtk::Align::CENTER);
     chip->set_visible(false);
-    chip->signal_clicked().connect([file] {
-        Gio::AppInfo::launch_default_for_uri("file://" + file);
-    });
     holder->append(*chip);
-
-    play->signal_clicked().connect(
-        [this, stack, overlay, play, chip, file, name] {
-            play_video(stack, overlay, play, chip, file, name);
+    auto start = [this, stack, overlay, play, chip, att] {
+        chip->set_visible(false);
+        overlay->set_visible(true);
+        play_video(stack, overlay, play, chip, att);
+    };
+    play->signal_clicked().connect(start);
+    chip->signal_clicked().connect(start);
+    auto* transport = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+    transport->set_halign(Gtk::Align::CENTER);
+    holder->append(*transport);
+    for (int delta : {-10, 10}) {
+        auto* seek = Gtk::make_managed<Gtk::Button>(delta < 0 ? "−10 s" : "+10 s");
+        seek->signal_clicked().connect([this, stack, delta] {
+            if (stack == active_video_stack_ && active_video_media_) active_video_media_->seek(delta);
         });
+        transport->append(*seek);
+    }
+    auto* stop = Gtk::make_managed<Gtk::Button>("Stop");
+    stop->signal_clicked().connect([this, stack] {
+        if (stack == active_video_stack_) stop_active_video();
+    });
+    transport->append(*stop);
+    auto* label = Gtk::make_managed<Gtk::Label>(name);
+    label->set_ellipsize(Pango::EllipsizeMode::MIDDLE);
+    label->set_max_width_chars(38);
+    transport->append(*label);
     stack->signal_destroy().connect([this, stack] {
         if (active_video_stack_ != stack) return;
         active_video_stack_ = nullptr;
@@ -3380,148 +3396,10 @@ void HiveWindow::show_video_widget(Gtk::Box* holder, const std::string& file,
         // window members, ready for the next card. Only their parent went away.
     });
 
-    const std::string poster = file + ".poster.png";
-    auto show_poster = [poster_view](const std::string& png) {
-        if (png.empty()) return;
-        auto texture = Gdk::Texture::create_from_filename(png);
-        if (texture) poster_view->set_paintable(texture);
-    };
-    std::error_code ec;
-    if (fs::is_regular_file(poster, ec) && fs::file_size(poster, ec) > 0) {
-        show_poster(poster);
-    } else {
-        auto weak = std::make_shared<Gtk::Stack*>(stack);
-        stack->signal_destroy().connect([weak] { *weak = nullptr; });
-        const std::string tid = current_thread_;
-        run_async([this, async = async_, file, poster, weak, tid, show_poster] {
-            const bool ok = media_player::make_poster(file, poster);
-            std::lock_guard<std::mutex> lk(async->queue_m);
-            async->done_queue.push_back([this, async, poster, weak, tid, ok, show_poster] {
-                if (!alive_ || !*weak || tid != current_thread_) return;
-                if (ok) show_poster(poster);
-            });
-            async->dispatcher.emit();
-        });
-    }
-}
-
-void HiveWindow::load_video_attachment(Gtk::Box* holder,
-                                       const nlohmann::json& att) {
-    namespace fs = std::filesystem;
-    const std::string name = att.value("name", "video");
-    // Phase 35: carry the producing worker through to the download.
-    const std::string worker = att.value("worker", "");
-    std::string rel = att.value("path", "");
-    if (rel.rfind("/workspace/", 0) == 0) rel.erase(0, 11);
-    if (rel.empty())
-        rel = "attachments/" + current_thread_ + "/" + name;
-
-    const fs::path cache =
-        fs::path(Glib::get_user_cache_dir()) / "hivemind-client" /
-        "attachments" / current_thread_ / name;
-
-    std::error_code ec;
-    if (fs::is_regular_file(cache, ec) && fs::file_size(cache, ec) > 0) {
-        show_video_widget(holder, cache.string(), name);
-        return;
-    }
-
-    auto* ph = Gtk::make_managed<Gtk::Label>("loading video: " + name);
-    ph->add_css_class("hv-time");
-    ph->set_halign(Gtk::Align::START);
-    holder->append(*ph);
-
-    const std::string key = cache.string();
-    auto weak = std::make_shared<Gtk::Box*>(holder);
-    holder->signal_destroy().connect([weak] { *weak = nullptr; });
-    const std::string tid = current_thread_;
-    if (!image_downloads_.insert(key).second) {
-        // A re-render during a download creates a NEW holder. The original
-        // completion belongs to the old (now destroyed) holder, so merely
-        // returning here stranded this one on "loading video" forever.
-        // Wait for the shared download, then render into THIS holder. If
-        // it failed, make one fresh attempt rather than keeping a dead card.
-        auto retried = std::make_shared<bool>(false);
-        Glib::signal_timeout().connect(
-            [this, weak, key, tid, name, att, retried]() -> bool {
-                if (!alive_ || !*weak || tid != current_thread_) return false;
-                std::error_code wait_ec;
-                if (fs::is_regular_file(key, wait_ec) &&
-                    fs::file_size(key, wait_ec) > 0) {
-                    while (auto* child = (*weak)->get_first_child())
-                        (*weak)->remove(*child);
-                    show_video_widget(*weak, key, name);
-                    return false;
-                }
-                if (image_downloads_.count(key) != 0) return true;
-                while (auto* child = (*weak)->get_first_child())
-                    (*weak)->remove(*child);
-                if (!*retried) {
-                    *retried = true;
-                    load_video_attachment(*weak, att);
-                } else {
-                    auto* el = Gtk::make_managed<Gtk::Label>(
-                        "video unavailable; use External player to retry");
-                    el->add_css_class("hv-time");
-                    el->set_halign(Gtk::Align::START);
-                    (*weak)->append(*el);
-                }
-                return false;
-            }, 500);
-        return;
-    }
-
-    run_async([this, async = async_, rel, worker, key, tid, name, weak] {
-        std::string err;
-        try {
-            std::string bytes =
-                async->api.download("/api/files/download?path=" +
-                              ApiClient::url_encode(rel) +
-                              (worker.empty() ? "" :
-                               "&worker=" + ApiClient::url_encode(worker)));
-            std::error_code ecw;
-            fs::create_directories(fs::path(key).parent_path(), ecw);
-            // .part + rename: never leave a truncated file at the final
-            // cache path (see download_to_cache).
-            const std::string part = key + ".part";
-            {
-                std::ofstream out(part, std::ios::binary | std::ios::trunc);
-                out.write(bytes.data(), (std::streamsize)bytes.size());
-                out.close();
-                if (!out || bytes.empty()) err = "write failed";
-            }
-            if (err.empty()) {
-                fs::rename(part, key, ecw);
-                if (ecw) { fs::remove(part, ecw); err = "cache rename failed"; }
-            } else {
-                std::error_code ecrm;
-                fs::remove(part, ecrm);
-            }
-        } catch (const std::exception& e) {
-            err = e.what();
-        }
-        std::lock_guard<std::mutex> lk(async->queue_m);
-        async->done_queue.push_back([this, async, key, tid, name, weak, err] {
-            image_downloads_.erase(key);
-            if (!alive_ || !*weak || tid != current_thread_) return;
-            while (auto* child = (*weak)->get_first_child())
-                (*weak)->remove(*child);
-            if (err.empty()) {
-                show_video_widget(*weak, key, name);
-            } else {
-                auto* el = Gtk::make_managed<Gtk::Label>(
-                    "video unavailable: " + err);
-                el->add_css_class("hv-time");
-                el->set_halign(Gtk::Align::START);
-                (*weak)->append(*el);
-            }
-        });
-        async->dispatcher.emit();
-    });
 }
 
 // ── Audio attachment cards ─────────────────────────────────────────────────
-// Same download/cache pattern as video (Phase E), via the shared
+// Audio retains the full-file cache via the shared
 // resolve_attachment/download_to_cache helpers. The card mirrors the
 // Android audio card: a big round play/pause button plus filename and
 // size. Playback opens the desktop's assigned media player; no separate

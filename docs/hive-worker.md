@@ -226,6 +226,7 @@ Hub -> worker:
 | `agent_spawn` | agent_id, name, cli, system_prompt, mcp_servers, secret_env | create/ensure container + exec hive-agent. Re-spawn of a running agent compares the whole spec: identical = no-op, changed (new secret grants, model, prompt...) = graceful restart with the fresh spec (Phase 65) |
 | `agent_stop` / `agent_remove` | agent_id | stop exec / reap container + home |
 | `exec` | id, agent, argv, env, timeout_s | one-shot command in the agent's container (exec_chunk/exec_done back) |
+| `video_range` | `id, path, offset, length, version` | read one video block on a worker advertising `caps.video_range` |
 | `file_fetch` / `file_push` / `file_list` | | move bytes hub<->worker workspace, list dirs |
 | `share_local_copy` / `share_delete` | id, src, dst / path | same-rig share fetch (copy staged blob to `incoming/`, ack via `share_copy_ack`) and revoke cleanup of `shared/<id>/` (2026-10-11 share_file) |
 | `skill_begin` / `skill_file` / `skill_end` / `skill_remove` | | stream curated starters to the worker |
@@ -250,6 +251,7 @@ Worker -> hub:
 | `trigger_req` / `trigger_resp` | durable one-shot event-trigger tool bridge (`create_trigger`/`list_triggers`/`delete_trigger`); the hub owns validation and `triggers.db` |
 | `agent_log` | anything else the agent emits |
 | `exec_chunk` / `exec_done` | exec output / completion |
+| `video_result` | matching `id`, `status`, and on success `size, version, data` (base64) |
 | `file_chunk` / `file_done` / `file_error` / `file_list_result` / `file_push_ack` | file transfer results |
 | `share_create_req` / `share_list_req` / `share_fetch_req` / `share_revoke_req` | share_file tool bridge (2026-10-11): the worker stages the blob at `workspace/shared/<uuid>/<name>` (path confinement + 50 MB cap) BEFORE forwarding create; the hub stores metadata only and enforces addressed-share fetch auth |
 | `share_copy_ack` | completes a same-worker share fetch (hub relays `share_fetch_resp` to the requester) |
@@ -463,8 +465,13 @@ a separate phase-2 decision.
   `/workspace/attachments/<thread_id>/outgoing/`; on attachment events and at turn end the worker
   moves those into the canonical `attachments/<thread_id>/` dir and
   reports records via `task_attachment` or `task_result`. The hub injects the worker name
-  into each record; clients download with
-  `GET /api/files/download?path=…&worker=<name>`.
+  into each record. Whole-file downloads use `GET /api/files/download`.
+- Native video players use [bounded reads](api.md#video-playback).
+  The worker opens canonical attachment files without following symlinks,
+  checks the revision before and after reading, and returns at most
+  512 KiB per request before base64 encoding. Only the connection that
+  received the request can satisfy it. The hub allows 12 outstanding
+  reads in total and waits at most 12 seconds per read.
 
 ## Skills
 

@@ -74,6 +74,9 @@ endif()
 
 find_program(HIVEMIND_PYTHON_EXECUTABLE python3)
 if(HIVEMIND_PYTHON_EXECUTABLE)
+    add_test(NAME test_video_relay
+        COMMAND ${HIVEMIND_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_video_relay.py
+                $<TARGET_FILE:hive-server> $<TARGET_FILE:hive-worker>)
     add_test(NAME test_stage_agent_clis
         COMMAND ${HIVEMIND_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_stage_agent_clis.py)
 endif()

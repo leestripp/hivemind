@@ -415,6 +415,34 @@ std::string ApiClient::url_encode(const std::string& v) {
     return out;
 }
 
+std::shared_ptr<VideoSource> ApiClient::video_source(const nlohmann::json& attachment) const {
+    using namespace OmniNet::HTTP;
+    const auto config = connection_config();
+    auto path = attachment.value("path", "");
+    if (path.starts_with("/workspace/")) path.erase(0, 11);
+    const auto url = config.base + "/api/files/video?path=" + url_encode(path) +
+                     "&worker=" + url_encode(attachment.value("worker", ""));
+    const auto total = attachment.value("size", int64_t{0});
+    return std::make_shared<VideoSource>(total,
+        [config, url, total](int64_t at, int64_t length, const std::string& tag) {
+            const auto range = std::to_string(at) + "-" + std::to_string(at + length - 1);
+            ClientConfig cfg;
+            cfg.follow_redirects = false;
+            cfg.connect_timeout = std::chrono::seconds(5);
+            cfg.request_timeout = std::chrono::seconds(16);
+            ClientRequest req;
+            req.method("GET").url(url).header("Range", "bytes=" + range)
+                .header("Authorization", "Bearer " + config.api_key)
+                .header("Accept-Encoding", "identity");
+            if (!tag.empty()) req.header("If-Match", tag);
+            auto res = Client::get_instance().send_blocking(req, cfg);
+            if (!res || res->statusCode() != 206 ||
+                res->header("Content-Range") != "bytes " + range + "/" + std::to_string(total))
+                throw std::runtime_error("Video range unavailable");
+            return VideoBlock{res->header("ETag"), res->body()};
+        });
+}
+
 std::string ApiClient::download(const std::string& path) {
     using namespace OmniNet::HTTP;
     ClientConfig cfg;

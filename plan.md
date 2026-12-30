@@ -19,6 +19,45 @@ This supersedes the earlier dual-runtime rollout. Daedalus is read-only.
    approvals, invalid combinations, queue/recovery and all three CLIs locally.
    No destructive database or home cleanup. Keep production rollout separate.
 
+## Android media sharing
+
+- **Share** on image and video rows and fullscreen viewers opens the Android
+  share sheet with temporary read permission for a single file. Images reuse
+  local data. Video sharing downloads on request with progress and Cancel.
+- Verified the PNG and MP4 on the Motorola with the chooser and matched
+  SHA-256 values. Cancel removed the partial video. Playback still starts
+  after one block on Android. No recipient was selected.
+- See [Android sharing](docs/android.md#share-an-image-or-video) for cache
+  lifetime and [device checks](hive-android/README.md#android-share-sheet-check).
+
+## Stream video attachments on demand
+
+- Keep the full file on the producing worker. No video fetch on chat open.
+  Relay explicit single byte ranges via `GET /api/files/video`, protected by
+  the normal bearer middleware. Limit each worker read and response to
+  512 KiB. Check attachment paths, connection ownership, file revision,
+  EOF and content ranges. Preserve the separate full download action.
+- Android uses a seekable MediaDataSource, desktop a seekable GStreamer
+  source. Cache a small number of blocks in memory. Release on close,
+  show playback failures and support scrubbing without preloading the file.
+- Run range, HTTP and channel tests plus real playback and seeking checks.
+  Verify the installed clients against a silent disposable test video,
+  check no video file lands in client caches and confirm hub health.
+
+### Streaming verification on 30 December
+
+- Deployed the hub and AerynOS worker and installed the GTK client.
+  Checked running binaries and Hive's reconnect. The 120 regular CTest
+  checks passed. The opt-in Podman test passed separately on the host.
+- The desktop player began playback after 2,095,990 of 8,387,446 bytes
+  and sought to 10 seconds over the live hub. A separate pointer test on
+  the installed client checked no eager transfer, seek, stop and no cache file.
+- Android built and passed 11 JVM tests. Its compiled range reader matched
+  the live worker file on nonsequential reads. Installed on the Motorola.
+  The [on-device playback test](hive-android/README.md#streaming-video-check)
+  rendered a frame after 524,288 bytes, tapped the player to expose the
+  scrubber, sought to 25.02 seconds, closed and left no video cache file.
+
 ## 1.5.4 tool audit and release plan
 
 The live Codex agent advertised 56 HiveMind tools in the initial audit.

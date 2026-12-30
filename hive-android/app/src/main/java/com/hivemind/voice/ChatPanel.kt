@@ -1,6 +1,6 @@
 package com.hivemind.voice
 
-import android.app.AlertDialog
+import android.widget.Button
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +17,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.MediaController
 import android.widget.TextView
-import android.widget.VideoView
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -30,7 +29,7 @@ import java.util.Locale
  * videos tap-to-play, other files as name chips) — the hive-client
  * desktop feature, for on-the-go reading. Attachment contract mirrors
  * HiveWindow: {name, caption, path:"/workspace/<rel>", worker}, bytes
- * via /api/files/download, cached under cacheDir/attachments/.
+ * via /api/files/video for playback or /api/files/download for saved files.
  */
 class ChatPanel(
     private val activity: android.app.Activity,
@@ -40,6 +39,7 @@ class ChatPanel(
     private val list: ListView,
 ) {
     private val ui = Handler(Looper.getMainLooper())
+    private val sharing = MediaShare(activity)
     private val messages = mutableListOf<ApiClient.Message>()
     private val adapter = ChatAdapter()
     private val notice = activity.findViewById<TextView>(R.id.chatNotice)
@@ -99,6 +99,11 @@ class ChatPanel(
 
     private fun openAttachment(att: JSONObject) {
         val name = att.optString("name", "file")
+        if (name.substringAfterLast('.', "").lowercase() in VIDEO) {
+            if (!att.optString("path").isNullOrEmpty()) playVideo(att)
+            else toast("Video attachment has no path")
+            return
+        }
         val key = att.optString("path", name)
         if (!opening.add(key)) {
             Log.i(TAG, "open already in flight, ignored: $name")
@@ -110,12 +115,8 @@ class ChatPanel(
             if (!visible) return@download
             result.onSuccess { cache ->
                 when (name.substringAfterLast('.', "").lowercase()) {
-                    "mp4", "webm", "mov", "mkv", "3gp" -> {
-                        Thread { frameVideoThumb(cache, File(cache.absolutePath + ".thumb.png")) }.start()
-                        playVideo(cache)
-                    }
                     "flac", "mp3", "wav", "ogg", "m4a", "aac", "opus" -> playAudio(cache, name)
-                    else -> showImage(cache)
+                    else -> showImage(cache, att)
                 }
             }.onFailure { toast("Couldn’t download $name. Tap to retry.") }
         }
@@ -161,7 +162,9 @@ class ChatPanel(
 
     fun stop() {
         visible = false
+        sharing.cancel()
         ui.removeCallbacks(poll)
+        if (overlay.getChildAt(0) is TexturePlayer) closeMedia()
     }
 
     fun refresh(older: Boolean = false) {
@@ -268,6 +271,11 @@ class ChatPanel(
                 val av = attachmentView(att, isUser)
                 row.attViews += av to att
                 row.addView(av)
+                if (MediaShare.mime(att.optString("name")) != null) {
+                    row.addView(shareButton(att), LinearLayout.LayoutParams(-2, -2).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    })
+                }
             }
             return row
         }
@@ -308,7 +316,7 @@ class ChatPanel(
             val ext = name.substringAfterLast('.', "").lowercase()
             return when (ext) {
                 "jpg", "jpeg", "png", "webp", "gif", "bmp" -> imageView(att, name)
-                "mp4", "webm", "mov", "mkv", "3gp" -> inlineVideo(att, name, isUser)
+                in VIDEO -> inlineVideo(att, name)
                 "flac", "mp3", "wav", "ogg", "m4a", "aac", "opus" -> audioCard(att, name, isUser)
                 else -> fileChip(att, name, isUser)
             }
@@ -349,7 +357,7 @@ class ChatPanel(
          *  grabbed 1s in always has content, and a BitmapView recycles
          *  cleanly in the ListView where a SurfaceView doesn't). Tap the
          *  row for the fullscreen player. */
-        private fun inlineVideo(att: JSONObject, name: String, isUser: Boolean): View {
+        private fun inlineVideo(att: JSONObject, name: String): View {
             val max = (activity.resources.displayMetrics.widthPixels * 0.72f).toInt()
             val h = (max * 9f / 16f).toInt()
             val density = activity.resources.displayMetrics.density
@@ -377,19 +385,14 @@ class ChatPanel(
             }
             frame.addView(iv)
             frame.addView(play)
+            frame.addView(centered("Stream · $name", Color.WHITE), android.widget.FrameLayout.LayoutParams(
+                -1, -2, Gravity.BOTTOM).apply { bottomMargin = (10 * density).toInt() })
 
             val thumb = File(cacheFile(att).absolutePath + ".thumb.png")
             if (thumb.exists() && thumb.length() > 0) {
                 iv.setImageBitmap(BitmapFactory.decodeFile(thumb.absolutePath))
             } else {
-                // 2026-10-23: NEVER network-fetch just to build a poster.
-                // That pulled the ENTIRE video through the hub (whole-file
-                // base64 relay per worker, serialized) — two video rows
-                // auto-fetched 110MB and starved the user's real download
-                // ("worker file fetch timed out" on every tap). Uncached
-                // rows keep the plain ▶ on the dark frame; the poster is
-                // frame-grabbed locally by openAttachment after its
-                // download, so this branch only ever reads local bytes.
+                // Only previously saved videos can supply a poster before Play.
                 val cache = cacheFile(att)
                 if (cache.exists() && cache.length() > 0L)
                     Thread { frameVideoThumb(cache, thumb, iv) }.start()
@@ -537,32 +540,73 @@ class ChatPanel(
 
     /** Fullscreen image viewer: pinch-zoom / pan / double-tap via
      *  ZoomImageView; long-press dismisses (a plain tap is zoom input). */
-    private fun showImage(file: File) {
+    private fun showImage(file: File, att: JSONObject) {
         val iv = ZoomImageView(activity)
         iv.setOnLongClickListener { closeMedia(); true }
         iv.setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
         showMedia(iv)
+        addShareOverlay(att)
     }
 
-    private fun playVideo(file: File) {
+    private fun shareButton(att: JSONObject) = Button(activity).apply {
+        val name = att.optString("name")
+        setText(R.string.share_media)
+        contentDescription = activity.getString(R.string.share_named, name)
+        isAllCaps = false
+        isFocusable = false // keep ListView row taps available for opening the viewer
+        val dp = resources.displayMetrics.density
+        minHeight = (48 * dp).toInt()
+        setTextColor(Color.WHITE)
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#153846"))
+            cornerRadius = 24 * dp
+        }
+        setPadding((18 * dp).toInt(), 0, (18 * dp).toInt(), 0)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(android.R.drawable.ic_menu_share, 0, 0, 0)
+        compoundDrawablePadding = (6 * dp).toInt()
+        setOnClickListener {
+            (this@ChatPanel.overlay.getChildAt(0) as? TexturePlayer)?.pause()
+            activeController?.hide()
+            if (MediaShare.mime(name)?.startsWith("video/") == true) {
+                if (att.optString("path").isBlank()) toast(activity.getString(R.string.share_error))
+                else sharing.start(name, api.videoSource(att))
+            } else {
+                val file = cacheFile(att)
+                if (!file.isFile) toast(activity.getString(R.string.share_image))
+                download(att) { result ->
+                    if (!visible) return@download
+                    result.onSuccess { sharing.start(name, null, it) }
+                        .onFailure { toast(activity.getString(R.string.share_error)) }
+                }
+            }
+        }
+    }
+
+    private fun addShareOverlay(att: JSONObject) {
+        val margin = (14 * activity.resources.displayMetrics.density).toInt()
+        overlay.addView(shareButton(att), android.widget.FrameLayout.LayoutParams(
+            -2, -2, Gravity.TOP or Gravity.END).apply {
+                topMargin = margin
+                marginEnd = margin
+            })
+    }
+
+    private fun playVideo(att: JSONObject) {
         val tp = TexturePlayer(activity)   // TextureView — no SurfaceView ghosts
         tp.onDone = { closeMedia() }
         val mc = MediaController(activity)
         mc.setAnchorView(tp)
         mc.setMediaPlayer(tp)
         activeController = mc
-        // Controller on a TAP only (lee 2026-10-14: showing it on any touch
-        // meant every back-swipe's edge-down summoned the controller, which
-        // then ate the BACK itself — video never closed until it ended).
-        val taps = android.view.GestureDetector(activity,
-            object : android.view.GestureDetector.SimpleOnGestureListener() {
-                override fun onSingleTapUp(e: MotionEvent): Boolean {
-                    mc.show(); return true
-                }
-            })
-        tp.setOnTouchListener { _, ev -> taps.onTouchEvent(ev) }
+        tp.contentDescription = "Show video controls"
+        tp.setOnClickListener { mc.show() }
         showMedia(tp)
-        tp.play(file.absolutePath)
+        addShareOverlay(att)
+        tp.onFailure = {
+            closeMedia()
+            toast("Unable to stream video. Check the worker and video format.")
+        }
+        tp.play(api.videoSource(att))
     }
 
     /** Cache file for an attachment. Keyed by name + a short hash of the
@@ -578,5 +622,8 @@ class ChatPanel(
 
     private operator fun LinearLayout.plusAssign(v: View) { addView(v) }
 
-    companion object { private const val TAG = "HiveChat" }
+    companion object {
+        private const val TAG = "HiveChat"
+        private val VIDEO = setOf("mp4", "m4v", "webm", "mov", "mkv", "3gp", "avi")
+    }
 }

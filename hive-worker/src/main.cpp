@@ -12,6 +12,7 @@
 #include "net/Socket.h"
 #include "OmniNet.h"
 #include "runner.h"
+#include "VideoReader.h"
 #include "hostagent.h"
 #include "fleet.h"
 #include "TaskJournal.h"
@@ -323,6 +324,7 @@ int main(int argc, char* argv[]) {
             c["gpu"] = "amd";
         // Phase 72: the hub gates host-agent creation/moves on this cap.
         c["host_agents"] = hwrunner::g_allow_host_agents;
+        c["video_range"] = true;
         c["cli_engines"] = hivemind::cli::engines();
         caps = c.dump();
     }
@@ -1110,6 +1112,12 @@ int main(int argc, char* argv[]) {
                                       << "hive-worker deprovision-host-agent' "
                                       << "manually\n";
                     }
+                } else if (op == "video_range") {
+                    // One bounded read per request. Never fall back to file_fetch.
+                    auto reply = hivemind::video::read_block(worker_workspace(), frame);
+                    reply["op"] = "video_result";
+                    reply["id"] = frame.at("id");
+                    send_frame(reply);
                 } else if (op == "file_fetch") {
                     // Phase 31: read a file from THIS rig's shared
                     // workspace and stream it back as base64 chunks.

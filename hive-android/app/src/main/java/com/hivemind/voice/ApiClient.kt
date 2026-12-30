@@ -201,8 +201,16 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         return HistoryPage(parseMessages(page.getJSONArray("messages")), page.optBoolean("has_more"))
     }
 
+    internal fun videoSource(att: JSONObject): VideoSource {
+        val path = att.getString("path").removePrefix("/workspace/")
+        val worker = att.optString("worker")
+        val url = base + "/api/files/video?path=" + URLEncoder.encode(path, "UTF-8") +
+            "&worker=" + URLEncoder.encode(worker, "UTF-8")
+        return VideoSource(URL(url), apiKey)
+    }
+
     /** Stream a file download straight to disk (no whole-file memory
-     *  buffer — agent videos run 50-60MB). Writes [out].part then
+     *  buffer). Writes [out].part then
      *  renames, so a truncated download never sits at the final path.
      *  Throws ApiException on HTTP >= 400 (e.g. the worker size cap). */
     fun downloadToFile(att: JSONObject, out: java.io.File) {

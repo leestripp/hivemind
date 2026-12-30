@@ -269,6 +269,14 @@ inside it, update the GSettings schema and icon when needed, and compare
 hashes. Launch through the real host menu entry and verify hub and
 ChimpFlow connections. Keep existing preferences and unsaved work.
 
+**Streaming** — update the hub and worker before the clients. Keep video
+files in the worker workspace. Check `appsrc`, `gtk4paintablesink`, `qtdemux`
+and `avdec_h264` with `gst-inspect-1.0` in the desktop client container.
+Run `test_video_relay` and the [phone playback check](../hive-android/README.md#streaming-video-check)
+with a silent disposable fixture. Check that opening a thread produces no
+video requests, seeking fetches the requested range, and stopping releases
+the player. Full-file download is a separate desktop action.
+
 **Android** — load `android-phone-adb`. Confirm the host's existing
 `adb-server.service` and loopback listener on 5037 before using ADB.
 The development container uses host networking. Never start, kill or

@@ -49,6 +49,7 @@ System packages (Ubuntu 26.04):
 sudo apt install -y git cmake ninja-build g++ pkg-config nlohmann-json3-dev \
     sqlite3 libsqlite3-dev libssl-dev libcurl4-openssl-dev libpng-dev \
     libjpeg-dev libpoppler-cpp-dev libgtkmm-4.0-dev libgstreamer1.0-dev \
+    gstreamer1.0-gtk4 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
     libepoxy-dev libpipewire-0.3-dev podman
 ```
 

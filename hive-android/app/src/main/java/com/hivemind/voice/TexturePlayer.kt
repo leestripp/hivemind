@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
@@ -23,7 +25,12 @@ class TexturePlayer(ctx: Context) : FrameLayout(ctx),
 
     private val tv = TextureView(ctx)
     private var mp: MediaPlayer? = null
-    private var path: String? = null
+    private var source: VideoSource? = null
+    private var prepared = false
+    private val loading = android.widget.ProgressBar(ctx)
+    var onFailure: (() -> Unit)? = null
+    internal val streamSize get() = source?.size ?: 0L
+    internal val bytesReceived get() = source?.received ?: 0L
     /** Video's own dimensions, captured onPrepared. fit() needs them to
      *  re-letterbox after rotation: activities declare configChanges, so
      *  a rotate resizes this view in place and the transform matrix
@@ -42,29 +49,66 @@ class TexturePlayer(ctx: Context) : FrameLayout(ctx),
         addView(tv, LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(loading, LayoutParams(-2, -2, android.view.Gravity.CENTER))
         tv.surfaceTextureListener = this
     }
 
-    fun play(p: String) {
-        path = p
-        if (tv.isAvailable) startPlayer()
+    // A back swipe should never open the controller and consume Back.
+    private val taps = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onSingleTapUp(e: MotionEvent) = performClick()
+    })
+
+    override fun onTouchEvent(event: MotionEvent) = taps.onTouchEvent(event)
+    override fun performClick() = super.performClick()
+
+    internal fun play(video: VideoSource) {
+        release()
+        source = video
+        loading.visibility = VISIBLE
+        Thread {
+            val ok = runCatching { video.prepare() }.isSuccess
+            post {
+                if (source !== video) return@post
+                if (!ok) onFailure?.invoke()
+                else if (tv.isAvailable) startPlayer()
+            }
+        }.start()
     }
 
     private fun startPlayer() {
-        val p = path ?: return
-        release()
-        mp = MediaPlayer().apply {
-            setDataSource(p)
-            setSurface(Surface(tv.surfaceTexture))
-            setOnPreparedListener { m ->
+        val video = source ?: return
+        if (video.size <= 0 || mp != null) return
+        try {
+            val player = MediaPlayer()
+            mp = player
+            player.setDataSource(video)
+            val surface = Surface(tv.surfaceTexture)
+            try { player.setSurface(surface) } finally { surface.release() }
+            player.setOnPreparedListener { m ->
+                if (m !== mp) return@setOnPreparedListener
+                prepared = true
                 videoW = m.videoWidth
                 videoH = m.videoHeight
                 fit(videoW, videoH)
                 m.start()
             }
-            setOnCompletionListener { onDone?.invoke() }
-            prepareAsync()
-        }
+            player.setOnInfoListener { _, what, _ ->
+                when (what) {
+                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> loading.visibility = VISIBLE
+                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> loading.visibility = GONE
+                }
+                false
+            }
+            player.setOnSeekCompleteListener { loading.visibility = GONE }
+            player.setOnCompletionListener { if (mp === it) onDone?.invoke() }
+            player.setOnErrorListener { m, _, _ ->
+                if (mp === m) onFailure?.invoke()
+                true
+            }
+            player.prepareAsync()
+        } catch (_: Exception) { onFailure?.invoke() }
     }
 
     /** Letterbox the video centered in the view (fit-center). */
@@ -79,12 +123,21 @@ class TexturePlayer(ctx: Context) : FrameLayout(ctx),
     }
 
     fun release() {
-        mp?.let { runCatching { it.stop() }; it.release() }
+        prepared = false
+        val old = mp
         mp = null
+        source?.close()
+        source = null
+        old?.release()
     }
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-        if (path != null && mp == null) startPlayer()
+        val player = mp
+        if (player == null) startPlayer()
+        else {
+            val surface = Surface(st)
+            try { player.setSurface(surface) } finally { surface.release() }
+        }
     }
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
         fit(videoW, videoH)
@@ -95,23 +148,29 @@ class TexturePlayer(ctx: Context) : FrameLayout(ctx),
         fit(videoW, videoH)
     }
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-        release()
+        mp?.setSurface(null)
         return true
     }
     override fun onDetachedFromWindow() {
         release()
         super.onDetachedFromWindow()
     }
-    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+        if (prepared) loading.visibility = GONE
+    }
 
     // MediaController.MediaPlayerControl
-    override fun start() { mp?.start() }
-    override fun pause() { mp?.pause() }
-    override fun getDuration() = mp?.duration ?: 0
-    override fun getCurrentPosition() = mp?.currentPosition ?: 0
-    override fun seekTo(pos: Int) { mp?.seekTo(pos) }
-    override fun isPlaying() = mp?.isPlaying == true
-    override fun getBufferPercentage() = 100
+    override fun start() { if (prepared) mp?.start() }
+    override fun pause() { if (prepared) mp?.pause() }
+    override fun getDuration() = if (prepared) mp?.duration ?: 0 else 0
+    override fun getCurrentPosition() = if (prepared) mp?.currentPosition ?: 0 else 0
+    override fun seekTo(pos: Int) {
+        if (!prepared) return
+        loading.visibility = VISIBLE
+        mp?.seekTo(pos.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+    }
+    override fun isPlaying() = prepared && mp?.isPlaying == true
+    override fun getBufferPercentage() = 0
     override fun canPause() = true
     override fun canSeekBackward() = true
     override fun canSeekForward() = true

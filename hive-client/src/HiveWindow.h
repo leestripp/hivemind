@@ -217,13 +217,11 @@ private:
                              const std::string& tid, bool icon_only);
     void download_attachment(Gtk::Button* btn, const nlohmann::json& att,
                              const std::string& tid);
-    void show_video_widget(Gtk::Box* holder, const std::string& file,
-                           const std::string& name);
     /// Lazily create one reusable in-process video surface. Paused cards
     /// are posters; starting another card reuses the same surface/media.
     void play_video(Gtk::Stack* stack, Gtk::Overlay* overlay,
                     Gtk::Button* play, Gtk::Button* chip,
-                    const std::string& file, const std::string& name);
+                    const nlohmann::json& attachment);
     void stop_active_video();
     Gtk::Stack* active_video_stack_ = nullptr;
     Gtk::Overlay* active_video_overlay_ = nullptr;

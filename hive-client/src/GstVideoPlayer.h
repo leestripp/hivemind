@@ -4,6 +4,8 @@
 #include <glibmm/refptr.h>
 #include <gst/gst.h>
 
+#include "VideoSource.h"
+#include <memory>
 #include <functional>
 #include <string>
 
@@ -27,7 +29,9 @@ public:
     const std::string& last_error() const { return last_error_; }
     Glib::RefPtr<Gdk::Paintable> paintable() const { return paintable_; }
 
-    void play(const std::string& file);
+    void play(std::shared_ptr<VideoSource> input);
+    void seek(int seconds);
+    int64_t position_ms() const;
     void toggle_pause();
     void stop();
     // Re-read the process-wide gain without changing play/pause/EOS state.
@@ -41,6 +45,7 @@ public:
 private:
     static gboolean on_bus(GstBus* bus, GstMessage* message, gpointer data);
 
+    std::shared_ptr<VideoSource> input_;
     GstElement* playbin_ = nullptr;
     GstElement* sink_ = nullptr;
     GstBus* bus_ = nullptr;

@@ -66,6 +66,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         setContentView(R.layout.activity_main)
+        Thread { MediaShare.prune(applicationContext) }.start()
         status = findViewById(R.id.statusText)
         list = findViewById(R.id.agentList)
         tts = TtsEngine(this, onQueueEmpty = {}, onError = { message ->

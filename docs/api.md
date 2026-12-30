@@ -32,11 +32,28 @@ capabilities, delivery acknowledgements and compatibility.
 | `POST /api/threads/:id/read` | the user viewed the thread → advances ONLY the reserved `user` read mark (202). Never flips agent-addressed delivery receipts — those key off each target agent's own mark. Idempotent, monotonic |
 | `POST /api/threads/:id/attachments` | user upload into the shared attachment store |
 | `GET /api/files/download?path=[&worker=]` | attachment/file download (image MIME inline — Phase 34); `worker` routes to a worker-hosted store (Phase 35 agent attachments) |
+| `GET /api/files/video?path=…&worker=…` | authenticated on-demand video range from the attachment's worker |
 
 Message records carry an `attachments` array. The worker promotes
 `attach_file` output from `attachments/<thread>/outgoing/` immediately or
 at completion. The hub adds the worker name for download. Retired global
 messages have no chat route. The reserved `user` read mark remains active.
+
+### Video playback
+
+Use the attachment worker and URL-encoded relative path
+`attachments/<thread>/<filename>`. Send the normal bearer header and one
+explicit `Range: bytes=START-END` (inclusive, at most 524288 bytes).
+The hub returns `206`, `Content-Range` including the total size, `ETag`,
+`Accept-Ranges: bytes` and `Cache-Control: private, no-store`. Send that
+ETag as `If-Match` on subsequent reads. A read spanning EOF is shortened.
+Restart playback on `412` (file changed). A starting offset past the last
+byte returns `416` with `Content-Range: bytes */SIZE`. Missing, open-ended,
+multiple, or oversized ranges and invalid paths return `400`. Missing files
+return `404`, older workers `501`, invalid replies `502`, offline or busy
+workers `503` and timeouts `504`. Playback never falls back to a full download.
+Watch time and seeking determine how many bytes cross the hub. No media URL
+contains the key and the hub keeps no video copy.
 
 ### Steering
 

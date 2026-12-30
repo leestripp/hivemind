@@ -3,7 +3,9 @@
 #include <nlohmann/json.hpp>
 #include "hivemind/HostTcpPorts.h"
 
+#include "VideoSource.h"
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -132,6 +134,7 @@ public:
     /// Raw-bytes GET (Phase 34: attachment/image download). Throws on
     /// transport or HTTP error. Path may contain a query string.
     std::string download(const std::string& path);
+    std::shared_ptr<VideoSource> video_source(const nlohmann::json& attachment) const;
 
     /// Minimal percent-encoding for query parameter values.
     static std::string url_encode(const std::string& v);

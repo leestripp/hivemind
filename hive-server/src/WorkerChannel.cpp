@@ -5,6 +5,7 @@
 #include <deque>
 #include "hivemind/WorkerChannel.h"
 #include "hivemind/CliProfile.h"
+#include "hivemind/VideoRange.h"
 #include <set>
 #include "hivemind/WorkerStore.h"
 #include "hivemind/AgentStore.h"
@@ -58,6 +59,7 @@ void WorkerChannel::start() {
 // connect/send wedges behind it (dev-rig incident, 2026-08-30).
 struct WorkerConn {
     int protocol = 0;
+    bool video_range = false;
     json engines = json::array();
     OmniNet::WebSocket::Connection* ws = nullptr;   // owned by handler scope
     std::mutex qm;
@@ -229,6 +231,8 @@ void WorkerChannel::handle(Connection& ws) {
             st->conn->protocol = protocol;
             if (frame.contains("caps") && frame["caps"].is_object())
                 st->conn->engines = frame["caps"].value("cli_engines", json::array());
+            st->conn->video_range = frame.contains("caps") && frame["caps"].is_object()
+                && frame["caps"].value("video_range", false);
             {
                 std::lock_guard lk(m_);
                 conns_[st->name] = st->conn;   // replaces any stale conn
@@ -287,6 +291,13 @@ void WorkerChannel::handle(Connection& ws) {
                     job->done = true;
                     job->cv.notify_all();
                 }
+            }
+        } else if (op == "video_result") {
+            std::lock_guard lk(m_);
+            auto it = video_jobs_.find(frame.value("id", ""));
+            if (it != video_jobs_.end() && it->second.owner == st->conn) {
+                it->second.reply.set_value(std::move(frame));
+                video_jobs_.erase(it);
             }
         } else if (op == "file_chunk" || op == "file_done" ||
                    op == "file_error" || op == "file_list_result") {
@@ -410,6 +421,12 @@ void WorkerChannel::handle(Connection& ws) {
         if (it != conns_.end() && it->second == st->conn) {
             conns_.erase(it);
         }
+        for (auto i = video_jobs_.begin(); i != video_jobs_.end();) {
+            if (i->second.owner == st->conn) {
+                i->second.reply.set_value(json{{"status",503}});
+                i = video_jobs_.erase(i);
+            } else ++i;
+        }
         // Fail every in-flight job for this worker — exec() callers wake
         // with an error instead of hanging until the outer timeout.
         for (auto& [id, job] : jobs_) {
@@ -426,6 +443,36 @@ void WorkerChannel::handle(Connection& ws) {
 }
 
 // ── 31: file fetch (worker → server) ────────────────────────────────────
+json WorkerChannel::video_range(const std::string& worker, const std::string& path,
+                                int64_t offset, int64_t length, const std::string& version) {
+    if (length <= 0 || length > hivemind::video::kMaxBlock || offset < 0)
+        return {{"status",400}};
+    std::future<json> reply;
+    std::string id;
+    {
+        std::lock_guard lk(m_);
+        auto it = conns_.find(worker);
+        if (it == conns_.end()) return {{"status",503}};
+        auto conn = it->second;
+        if (!conn->video_range) return {{"status",501}};
+        if (video_jobs_.size() >= 12) return {{"status",503}};
+        std::lock_guard qlk(conn->qm);
+        if (conn->dead) return {{"status",503}};
+        id = "v" + std::to_string(next_job_++);
+        auto& job = video_jobs_[id];
+        job.owner = conn;
+        reply = job.reply.get_future();
+        conn->queue.push_back(json{{"op","video_range"},{"id",id},{"path",path},
+            {"offset",offset},{"length",length},{"version",version}}.dump());
+        conn->qcv.notify_one();
+    }
+    if (reply.wait_for(std::chrono::seconds(12)) == std::future_status::ready)
+        return reply.get();
+    std::lock_guard lk(m_);
+    video_jobs_.erase(id);
+    return {{"status",504}};
+}
+
 std::optional<WorkerChannel::FileResult>
 WorkerChannel::fetch_file(const std::string& worker, const std::string& agent,
                           const std::string& path, int timeout_s) {

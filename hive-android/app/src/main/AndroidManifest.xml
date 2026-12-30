@@ -37,6 +37,14 @@
         <activity android:name=".SettingsActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
+        <provider android:name=".MediaShareProvider"
+            android:authorities="${applicationId}.media"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/media_share_paths" />
+        </provider>
+
         <!-- Optional silent relay to a selected agent, gated by Notification Access. -->
         <service android:name=".NotifyListenerService"
             android:exported="false"

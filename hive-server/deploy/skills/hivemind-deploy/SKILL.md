@@ -2,7 +2,7 @@
 name: hivemind-deploy
 description: "Use whenever planning, deploying, upgrading, verifying or rolling back HiveMind, Hive Mind, hive-server on leestrippai.com, the AerynOS host worker, the single Podman CLI teammate, the GTK desktop launcher, or the Android phone APK. Includes the USB reminder and shared HAProxy preflight."
 metadata:
-  version: "3.4.4"
+  version: "3.4.5"
 ---
 
 # HiveMind deployment
@@ -143,6 +143,14 @@ podman exec --user hive "$agent" sh -ec '
   check arrival while the chat stays open, tap to enlarge, and compare
   cached bytes with the worker file. See `-e imageThread` in the Android
   README. A sandbox link or a text acknowledgement alone is insufficient.
+- For video, deploy both hub and worker before clients. On AerynOS verify
+  the running worker with `sha256sum /proc/<pid>/exe` against the build.
+  Check `appsrc`, `gtk4paintablesink` (Ubuntu `gstreamer1.0-gtk4`), the
+  demuxer and decoder in the desktop container. Use a disposable silent
+  MP4 and verify anonymous denial, authenticated `206` ranges, no fetch
+  on chat open, playback before full transfer, seek, stop and no new
+  video cache file. Use the `videoPath` check in `hive-android/README.md`.
+  Remove only the test fixture. Avoid creating a user thread for it.
 - Keep the bundled Kokoro GGUF, eSpeak-ng data, audio.cpp and JNI libraries
   in the APK. Verify offline speech with the on-device test in `hive-android/README.md`
   when device playback is in scope. Warn Lee before playback. Confirm that

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -82,6 +83,10 @@ public:
                                          const std::string& agent,
                                          const std::string& path,
                                          int timeout_s = 120);
+
+    /// One bounded video block from the currently authenticated connection.
+    nlohmann::json video_range(const std::string& worker, const std::string& path,
+                               int64_t offset, int64_t length, const std::string& version);
 
     /// Phase H: synchronous directory listing of a worker's shared
     /// workspace. Sends file_list {path} (workspace-relative); the
@@ -217,6 +222,12 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ScreenJob>> screen_jobs_;
 
     // 31: file_fetch jobs (id → waiter)
+    struct VideoJob {
+        std::shared_ptr<WorkerConn> owner;
+        std::promise<nlohmann::json> reply;
+    };
+    std::unordered_map<std::string, VideoJob> video_jobs_;
+
     struct FileJob {
         std::mutex m;
         std::condition_variable cv;

@@ -85,14 +85,14 @@ details. Edit the agent to change [settings](cli-agents.md#agent-settings).
   voice page inherits the same window colors rather than loading a separate
   dark theme. Primary icon-only controls have explicit AT-SPI accessible
   names. Non-GNOME desktops keep GTK's default appearance detection.
-- **Video** (Phase 34 follow-up): video attachments show a centred
-  640x360 inline player with a red play overlay (never autoplayed).
-  Click toggles play/pause. Download and External player actions sit side
-  by side below the player; the latter uses the desktop's default app.
-  Paused cards are cached first-frame posters. One persistent GStreamer
-  `playbin` + `gtk4paintablesink` supplies the active card's paintable;
-  track changes follow READY → new URI → PLAYING. This bounds FD/GL use
-  instead of constructing a decoder for every attachment.
+- **Video** — click **Stream** on a chat attachment to start. Click the
+  picture to pause or resume, skip ten seconds in either direction, or
+  stop to release the stream. The active card uses one GStreamer `playbin`,
+  seekable `appsrc` and `gtk4paintablesink`. Install `gstreamer1.0-gtk4`,
+  the base and good plugins and a decoder for the clip (e.g. libav for H.264).
+  The range cache holds up to four 512 KiB blocks in RAM. No video bytes
+  are requested when a chat opens. **Download** and **External player**
+  still fetch a full file. See [video playback](api.md#video-playback).
 - **Audio** — audio attachments (mp3/flac/wav/ogg/m4a/aac/opus/wma)
   render as a card: big round play/pause button + filename + size,
   opens the file in the desktop's assigned media player (no in-process

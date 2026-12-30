@@ -79,6 +79,7 @@ add_executable(hive-client
     src/HiveWindow.cpp
     src/MediaPlayer.cpp
     src/GstVideoPlayer.cpp
+    src/VideoSource.cpp
     src/ApiClient.cpp
     src/UiApi.cpp
     ${GRESOURCE_C}

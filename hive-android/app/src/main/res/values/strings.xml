@@ -8,4 +8,11 @@
     <string name="no_readable_text">This message has no readable text</string>
     <string name="stop_symbol" translatable="false">■</string>
     <string name="threads">Threads</string>
+    <string name="share_media">Share</string>
+    <string name="share_named">Share %1$s</string>
+    <string name="share_video">Downloading video to share…</string>
+    <string name="share_image">Preparing image…</string>
+    <string name="share_error">Couldn’t prepare this file. Check the worker connection and free space, then try again.</string>
+    <string name="share_space">There isn’t enough free space to share this video.</string>
+    <string name="share_chooser_error">Couldn’t open Android sharing.</string>
 </resources>

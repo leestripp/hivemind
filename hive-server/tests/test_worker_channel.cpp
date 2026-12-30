@@ -78,6 +78,7 @@ int main() {
         assert(ch.is_online("rig1"));
         assert(json::parse(*w).at("proto")==2);
         assert(!ch.supports_cli("rig1",{{"engine","codex"}}));
+        assert(ch.video_range("rig1", "attachments/t/test.mp4", 0, 2, "")["status"] == 501);
         // a dies abruptly here (destructor -- no clean close handshake).
     }
 
@@ -106,6 +107,11 @@ int main() {
             if (msg.find("\"heartbeat_ack\"") != std::string::npos)
                 got_heartbeat_ack = true;
             const auto frame = json::parse(msg);
+            if (frame.value("op", "") == "video_range") {
+                assert(frame.at("offset") == 12 && frame.at("length") == 2);
+                b.sendText(json{{"op","video_result"},{"id",frame.at("id")},{"status",206},
+                                {"version","1-2"},{"size",14},{"data","YWI="}}.dump());
+            }
             if (frame.value("op", "") == "stream_open") {
                 const std::string sid = frame.value("sid", "");
                 const std::string response =
@@ -124,6 +130,7 @@ int main() {
         });
         std::thread rl([&] { b.readLoop(); });
         auto v2=hello(key);
+        v2["caps"]["video_range"] = true;
         v2["versions"]={1,2,99};
         v2["caps"]["cli_engines"]={"codex","kimi"};
         b.sendText(v2.dump());
@@ -134,6 +141,8 @@ int main() {
         assert(ch.supports_cli("rig1",{{"engine","codex"}}));
         assert(!ch.supports_cli("rig1",{{"engine","icarus"}}));
 
+        auto block = ch.video_range("rig1", "attachments/t/test.mp4", 12, 2, "");
+        assert(block.at("status") == 206 && block.at("size") == 14 && block.at("data") == "YWI=");
         // Give the old handler's cleanup a window to run; it must NOT wipe
         // the replacement conn.
         std::this_thread::sleep_for(std::chrono::milliseconds(500));

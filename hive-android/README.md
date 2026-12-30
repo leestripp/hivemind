@@ -185,3 +185,31 @@ drawable. It sends no messages. Expect `Thread history and inline image passed`.
 ```sh
 adb shell am instrument -w -e imageThread "$THREAD_ID" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
 ```
+
+### Streaming video check
+
+Use a fresh, silent, 36-second H.264 MP4 test pattern with changing colours,
+keyframes every second, and several MiB of data. Put it on the selected worker
+as `attachments/<test-id>/seek-test.mp4`. Use that full relative path as
+`VIDEO_PATH` and the registered worker name as `WORKER`. With both debug
+APKs installed, the instrumentation displays a temporary chat row, taps it,
+checks the rendered frame and partial transfer, seeks to 25 seconds and
+closes the player. No message is posted. Expect `Video passed`. Remove the
+fixture on the worker afterwards.
+
+```sh
+adb shell am instrument -w -e videoPath "$VIDEO_PATH" -e videoWorker "$WORKER" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```
+
+### Android share sheet check
+
+Use the test APK with a disposable PNG and MP4, each in the worker's
+attachment directory. Set `MEDIA_PATH` to the selected fixture and `WORKER`
+to the worker name. This opens the real Android share sheet. Dismiss it
+without selecting a recipient. Compare the printed SHA-256 with the original.
+For a video large enough to cancel, add `-e cancelShare true` on Android 10+
+to check that cancelling discards the partial file and skips the chooser.
+
+```sh
+adb shell am instrument -w -e sharePath "$MEDIA_PATH" -e videoWorker "$WORKER" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```

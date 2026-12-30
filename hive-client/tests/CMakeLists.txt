@@ -86,3 +86,10 @@ if(HALO_GL_FOUND)
     set_tests_properties(test_voice_halo PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "EGL_PLATFORM=surfaceless;LIBGL_ALWAYS_SOFTWARE=1")
 endif()
+
+add_executable(test_video_player test_video_player.cpp ../src/VideoSource.cpp
+    ../src/GstVideoPlayer.cpp ../src/ApiClient.cpp ../voice/src/AudioCommon.cpp)
+target_include_directories(test_video_player PRIVATE ../voice/src)
+target_link_libraries(test_video_player PRIVATE hive_client_core PkgConfig::GTKMM PkgConfig::GSTREAMER OmniNet)
+target_compile_options(test_video_player PRIVATE -UNDEBUG)
+add_test(NAME test_video_player COMMAND test_video_player)
