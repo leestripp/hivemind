@@ -110,7 +110,15 @@ static bool self_hosted_apex() {
 
 /// Quick synchronous podman call (no streaming); returns exit code.
 int podman_simple(const std::vector<std::string>& args, std::string* out) {
-    std::string cmd = "podman";
+    // With KillMode=mixed, systemd kills all remaining service children
+    // when the worker exits. Podman can leave conmon and pasta there even
+    // though the container lives in a different cgroup. Give only operations
+    // that launch those helpers a separate lifetime. Never retry unscoped.
+    const char* scoped = std::getenv("HIVE_PODMAN_SYSTEMD_SCOPE");
+    const bool launch = !args.empty() && (args.front() == "start" || args.front() == "restart");
+    std::string cmd = launch && scoped && std::strcmp(scoped, "1") == 0
+        ? "systemd-run --user --scope --quiet --collect -- podman"
+        : "podman";
     for (auto& a : args) {
         cmd += " '";
         for (char c : a) { if (c == '\'') cmd += "'\\''"; else cmd += c; }

@@ -158,7 +158,9 @@ manager or a second user service creating the same agent.
   under `~/.config/systemd/user/` and `~/.local/bin/` respectively.
   The private runtime build context is `~/.local/share/hive-worker/runtime`.
   Use `--key-file %h/.config/hivemind/worker.key` with one enrollment
-  key, mode 0600. Keep `KillMode=mixed` and user lingering enabled.
+  key, mode 0600. Keep user lingering, `KillMode=mixed` and
+  `HIVE_PODMAN_SYSTEMD_SCOPE=1`. The [Podman scope](hive-worker.md#keeping-the-agent-network-alive)
+  keeps pasta and conmon alive across service restarts.
   Run `systemctl --user daemon-reload` then
   `systemctl --user enable --now hive-desktop-sockets.timer hive-worker.service`.
   Check boot enablement and activity for both units.

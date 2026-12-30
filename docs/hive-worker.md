@@ -151,12 +151,36 @@ containers stay stopped, and the roster shows everyone offline.
 Post-boot health check:
 `systemctl --user is-enabled hive-worker && systemctl --user is-active hive-worker`.
 
-The template sets `KillMode=mixed` on purpose: rootless podman's port
-forwarder (pasta) and conmon are descendants of whichever process ran
-`podman start`, and the default `control-group` kill mode reaps them on
-every service restart — published container ports then refuse
-connections (the Phase 54 screen-share bug). Do not remove it.
+### Keeping the agent network alive
 
+Both worker user units set `HIVE_PODMAN_SYSTEMD_SCOPE=1`. This runs
+`podman start` and `podman restart` under `systemd-run --user --scope`.
+Podman's network helper (pasta, sometimes named `passt.avx2`) and
+container monitor (conmon) then live in the transient scope for as long
+as the container needs them. Ordinary exec processes stay with the worker.
+An error creating the scope fails the operation. Interactive workers
+without the setting still invoke Podman directly.
+
+`KillMode=mixed` sends the initial termination signal to the main worker
+and kills remaining service processes when it exits. Previously, the
+container could outlive its network helper. Podman reported it running
+but only `lo` remained. DNS and outbound requests then failed together.
+
+For an upgrade, drain the agent, install both the binary and the unit
+and reload the user manager. If a container's helpers belong to the old
+service, stop that container once while the worker is stopped. Verify
+its state with `podman inspect` even if Podman reports a lost monitor.
+Have the upgraded worker start it. Do not delete the home or workspace.
+Check container DNS and HTTPS again after restarting only the worker.
+
+Run the optional regression on a rootless host with the base image already
+present. It creates a disposable agent and checks connectivity and port
+grants after each temporary worker service exits.
+
+```sh
+python3 hive-worker/tests/test_host_ports_live.py \
+  build-deploy/hive-worker/tests/test_host_ports_live --systemd
+```
 
 For the deployed workstation see [AerynOS desktop access](aerynos-deployment.md#desktop-access-and-cli-sign-in).
 Only the locally pinned `HIVE_DESKTOP_AGENT` gets the private read-only

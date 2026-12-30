@@ -7,6 +7,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 KillMode=mixed
+# Preserve pasta and conmon through worker restarts.
+Environment=HIVE_PODMAN_SYSTEMD_SCOPE=1
 UMask=0077
 WorkingDirectory=%h/.local/share/hive-worker/runtime
 EnvironmentFile=-%h/.config/hivemind/worker-session

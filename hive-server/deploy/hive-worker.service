@@ -18,12 +18,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# mixed, NOT the default control-group: rootless podman spawns the port
-# forwarder (pasta) and conmon as descendants of whichever process ran
-# `podman start` — with control-group, every service restart KILLED them
-# all (published ports listed by `podman port` but refusing connections;
-# screen share 101s with no VNC data). mixed kills only the main process
-# on stop, so forwarding survives deploys. (Phase 54, 2026-09-14)
+# Keep long-lived Podman networking and monitor processes outside the
+# worker's cgroup. Mixed mode alone kills them when the main PID exits.
+Environment=HIVE_PODMAN_SYSTEMD_SCOPE=1
 KillMode=mixed
 WorkingDirectory=%h/hivemind
 ExecStart=%h/hivemind/build/hive-worker/hive-worker --server wss://hub.example.com --key-file %h/.config/hivemind/worker.key --name @WORKER_NAME@

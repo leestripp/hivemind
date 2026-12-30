@@ -29,6 +29,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("driver", type=Path)
     parser.add_argument("--image", default="localhost/hive-agent:latest")
+    parser.add_argument("--systemd", action="store_true",
+                        help="Start from short-lived user services and test networking after exit")
     args = parser.parse_args()
     driver = args.driver.resolve()
     if not driver.is_file():
@@ -50,8 +52,23 @@ def main():
     allowed, denied = [server.server_address[1] for server in servers]
 
     def ensure(mode):
-        result = run([driver, agent, args.image, mode], env=env,
-                     stdout=subprocess.PIPE)
+        command = [driver, agent, args.image, mode]
+        if args.systemd:
+            # Reproduce a worker exit on every invocation. The caller's
+            # service cgroup is gone before we check the guest interface.
+            command = ["systemd-run", "--user", "--quiet", "--collect", "--wait",
+                       "--pipe", "--property=KillMode=mixed",
+                       "--setenv=HIVE_PODMAN_SYSTEMD_SCOPE=1",
+                       "--setenv=HIVE_WORKER_DIR", "--setenv=HIVE_SERVICE_PORT_COUNT",
+                       "--", *command]
+        result = run(command, env=env, stdout=subprocess.PIPE)
+        if args.systemd:
+            run(["podman", "exec", cname, "python3", "-c",
+                 "import socket; assert any(n != 'lo' for _, n in socket.if_nameindex())"])
+            pid = run(["podman", "inspect", "-f", "{{.State.ConmonPid}}", cname],
+                      stdout=subprocess.PIPE).stdout
+            assert int(pid) > 1
+            os.kill(int(pid), 0)
         return json.loads(result.stdout.strip().splitlines()[-1])
 
     def probe(port, expect_allowed):
@@ -103,6 +120,12 @@ if connected != allowed:
         assert restarted["id"] == granted["id"]  # stop/start, not recreate
         probe(allowed, True)
 
+        if args.systemd:
+            # The idle DNS recovery path also launches new helpers.
+            assert ensure("restart")["id"] == granted["id"]
+            probe(allowed, True)
+            probe(denied, False)
+
         revoked = ensure("")
         assert revoked["network"] == "pasta", revoked
         assert revoked["id"] != granted["id"]
@@ -125,7 +148,7 @@ if connected != allowed:
         assert run(["podman", "inspect", "-f", "{{.Id}}", cname],
                    stdout=subprocess.PIPE).stdout.strip() == foreign_id
 
-        print(json.dumps({"ok": True, "agent": agent,
+        print(json.dumps({"ok": True, "agent": agent, "systemd": args.systemd,
                           "allowed_port": allowed, "denied_port": denied,
                           "checks": ["default-deny", "selective-allow",
                                      "negative-port", "unchanged-id",

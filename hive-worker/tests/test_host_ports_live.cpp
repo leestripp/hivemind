@@ -13,14 +13,19 @@ using nlohmann::json;
 int main(int argc, char** argv) {
     if (argc == 1) return 77;   // opt-in integration test, never default CTest
     if (argc < 4) {
-        std::cerr << "usage: test_host_ports_live AGENT IMAGE PORTS_CSV|pin\n";
+        std::cerr << "usage: test_host_ports_live AGENT IMAGE PORTS_CSV|pin|restart\n";
         return 64;
     }
     const std::string agent = argv[1];
     const std::string image = argv[2];
     const std::string mode = argv[3];
     try {
-        if (mode == "pin") {
+        if (mode == "restart") {
+            std::string output;
+            if (hwrunner::podman_simple({"restart", "-t", "2",
+                                         hwrunner::container_name(agent)}, &output) != 0)
+                throw std::runtime_error("podman restart failed: " + output);
+        } else if (mode == "pin") {
             // Simulates a fresh spec-less worker path: only the persisted pin
             // may supply policy. The container id must remain unchanged.
             hwrunner::ensure_container(agent, image, false);

@@ -44,7 +44,9 @@ Use the [worker account and user unit](hive-worker.md#standard-service-account).
 Check rootless Podman, subordinate UID/GID ranges and the persistent workspace.
 Build `hive-worker` and `hive-agent` together for protocol 2. The
 [worker template](../hive-server/deploy/hive-worker.service) expects a URL,
-worker name and private `--key-file` path. Preserve `KillMode=mixed` for rootless port forwarding.
+worker name and private `--key-file` path. Keep the
+[separate systemd scope](hive-worker.md#keeping-the-agent-network-alive)
+for Podman starts and restarts.
 
 For a checkout-free installation, set the working directory to a staged
 runtime root with the relevant files below. Point each unit's executable
