@@ -465,6 +465,15 @@ if args[1] == "exec" and "--env-file" in args:
                 )
                 assert len(calls) == 1, calls
                 print(engine, "recovered exactly once", flush=True)
+        # systemd KillMode=mixed sends SIGTERM to the worker alone. The
+        # worker must reap the execs before systemd kills the process group.
+        env_files = list((root / "worker/env").glob("*.env"))
+        assert len(env_files) == len(engines)
+        rig.terminate()
+        assert rig.wait(9) == 0, "worker failed to drain on SIGTERM"
+        assert not any(path.exists() for path in env_files)
+        until(lambda: not any(w.get("online") for w in api("workers")["workers"]))
+        print("worker shut down cleanly", flush=True)
     finally:
         for p in reversed(procs):
             if p.poll() is None:

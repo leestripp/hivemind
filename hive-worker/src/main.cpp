@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
 #include <condition_variable>
 #include <mutex>
 #include <set>
@@ -48,11 +49,13 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 using OmniNet::WebSocket::Connection;
 
-// No custom SIGINT/SIGTERM handler on purpose: the default disposition
-// kills the process, the OS closes the socket, and the server's receive
-// loop immediately observes the disconnect (correct `online` flag).
-// A flag-based graceful stop would hang in the blocking receiveText().
+// systemd KillMode=mixed kills any remaining Podman exec monitors when
+// the main PID exits. Let the normal control thread drain them first.
+static_assert(std::atomic<bool>::is_always_lock_free);
 static std::atomic<bool> g_stop{false};
+static void request_stop(int) noexcept {
+    g_stop.store(true, std::memory_order_relaxed);
+}
 
 // In-progress curated starter installs (id → state). Only newly-created
 // workspace directories are listed here, so existing agent edits are never
@@ -76,7 +79,18 @@ static std::function<void(const json&)> link_send;
 static std::unique_ptr<hwfleet::TaskJournal> g_tasks;
 // Destroy the fleet before the receipt store and outbound link it uses.
 static std::unique_ptr<hwfleet::Fleet> g_fleet;
+[[noreturn]] static void finish_shutdown() {
+    // Stop all CLI sessions while their pipes, callbacks and journal are
+    // still valid. The WebSocket reader may be blocked in recv, including
+    // when the hub is unreachable. Let the OS close its descriptor without
+    // unwinding stack objects still referenced by the reader and callbacks.
+    g_fleet->shutdown();
+    std::cerr << "worker: fleet stopped\n";
+    std::_Exit(EXIT_SUCCESS);
+}
+
 static void g_send_frame(const json& f) {
+    if (g_stop) return;
     std::lock_guard lk(link_mutex);
     if (link_send) link_send(f);
 }
@@ -344,6 +358,8 @@ int main(int argc, char* argv[]) {
     // A dropped WebSocket or dead agent pipe must return EPIPE instead of
     // killing the worker with in-flight receipts and CLI sessions.
     std::signal(SIGPIPE, SIG_IGN);
+    std::signal(SIGTERM, request_stop);
+    std::signal(SIGINT, request_stop);
     g_tasks=std::make_unique<hwfleet::TaskJournal>(
         fs::path(std::getenv("HOME")?std::getenv("HOME"):".")/".local/state/hive-worker/replies");
     g_fleet = std::make_unique<hwfleet::Fleet>(
@@ -752,6 +768,7 @@ int main(int argc, char* argv[]) {
             // per-call buffer and silently drops coalesced frames (exec
             // frames CAN arrive coalesced). readLoop() keeps its leftover.
             ws.onText([&](std::string msg) {
+                if (g_stop) return;
                 json frame;
                 try { frame = json::parse(msg); } catch (...) { return; }
                 if (!welcomed.load()) {
@@ -1616,10 +1633,12 @@ int main(int argc, char* argv[]) {
             json r;
             {
                 std::unique_lock lk(hs_m);
-                hs_cv.wait_for(lk, std::chrono::seconds(20),
-                               [&] { return welcomed.load() || dead.load(); });
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                while (!welcomed && !dead && !g_stop && std::chrono::steady_clock::now() < until)
+                    hs_cv.wait_for(lk, std::chrono::milliseconds(200));
                 r = welcome_j;
             }
+            if (g_stop) finish_shutdown();
             if (!welcomed.load() || r.value("op","") != "welcome" || r.value("proto",0)!=hivemind::cli::kProtocol) {
                 std::cerr << "worker: rejected: "
                           << r.value("error", "no welcome") << "\n";
@@ -1682,6 +1701,7 @@ int main(int argc, char* argv[]) {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
+            if (g_stop) finish_shutdown();
             hs_cv.notify_all();
             if (!pump_done.load()) {
                 std::unique_lock lk(hs_m);
@@ -1701,9 +1721,9 @@ int main(int argc, char* argv[]) {
         }
         if (g_stop) break;
         std::cerr << "worker: reconnecting in " << backoff << "s\n";
-        std::this_thread::sleep_for(std::chrono::seconds(backoff));
+        for (int i = 0; i < 10 * backoff && !g_stop; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         backoff = std::min(backoff * 2, 30);
     }
-    std::cout << "worker: stopped\n";
-    return 0;
+    finish_shutdown();
 }

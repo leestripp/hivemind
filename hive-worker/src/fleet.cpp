@@ -490,6 +490,7 @@ void AgentProcess::stop() {
 
 void Fleet::spawn(const AgentSpec& spec) {
     std::lock_guard<std::mutex> lk(m_);
+    if (shutting_down_) return;
     auto it = agents_.find(spec.id);
     if (it != agents_.end() && it->second->spec() == spec) {
         it->second->report_ready();
@@ -513,6 +514,18 @@ void Fleet::spawn(const AgentSpec& spec) {
     auto proc = std::make_unique<AgentProcess>(spec, on_event_);
     proc->start();                       // throws on infra failure
     agents_.emplace(spec.id, std::move(proc));
+}
+
+void Fleet::shutdown() {
+    decltype(agents_) retiring;
+    {
+        std::lock_guard lk(m_);
+        shutting_down_ = true;
+        retiring.swap(agents_);
+    }
+    // Destruction runs AgentProcess::stop and joins its monitor. Keep the
+    // map lock free for final callbacks and heartbeat snapshots.
+    retiring.clear();
 }
 
 void Fleet::stop(const std::string& agent_id) {

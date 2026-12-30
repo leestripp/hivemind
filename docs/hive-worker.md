@@ -162,7 +162,14 @@ An error creating the scope fails the operation. Interactive workers
 without the setting still invoke Podman directly.
 
 `KillMode=mixed` sends the initial termination signal to the main worker
-and kills remaining service processes when it exits. Previously, the
+and kills remaining service processes when it exits. During a planned stop,
+the worker refuses new spawns and drains the agent execs before exiting.
+This lets Podman collect each exec's exit status and removes the private
+runtime environment files. The systemd stop timeout still bounds shutdown.
+If upgrading from a worker without this handling, stop the idle agent
+through the hub first and wait for `podman inspect -f '{{len .ExecIDs}}'`
+to show zero before restarting the service. A stale exec monitor can cost
+five seconds per session on the next container stop. Previously, the
 container could outlive its network helper. Podman reported it running
 but only `lo` remained. DNS and outbound requests then failed together.
 

@@ -226,7 +226,8 @@ unprivileged user and network namespaces. It runs the real hub, worker
 and supervisor with temporary homes, an exec shim in place of Podman and
 a loopback-only simulated model. Pass individual engine names to limit
 the test. It checks queued work, steering, source-thread routing, session
-resume and a hub crash during generation. The default CTest driver fixtures
+resume, a hub crash during generation and a worker-only SIGTERM with
+agent processes still running. The default CTest driver fixtures
 need no installed CLI or provider account.
 
 ## Generated images in a thread

@@ -2,7 +2,7 @@
 name: hivemind-deploy
 description: "Use whenever planning, deploying, upgrading, verifying or rolling back HiveMind, Hive Mind, hive-server on leestrippai.com, the AerynOS host worker, the single Podman CLI teammate, the GTK desktop launcher, or the Android phone APK. Includes the USB reminder and shared HAProxy preflight."
 metadata:
-  version: "3.4.5"
+  version: "3.4.6"
 ---
 
 # HiveMind deployment
@@ -72,6 +72,11 @@ request. Never push, tag, reboot or run a paid model as an incidental step.
    Keep `HIVE_PODMAN_SYSTEMD_SCOPE=1` in the installed worker unit. On
    2026-12-30 `KillMode=mixed` alone killed pasta and conmon on restart.
    Follow docs/hive-worker.md for upgrading containers from that unit.
+   Workers through 1.5.5 can leave stale Podman exec records on SIGTERM.
+   Stop the idle agent via the hub before upgrading those binaries. Check
+   `podman inspect -f '{{len .ExecIDs}}'` on its container for zero after
+   the worker stops. Check the session ID locally after restart without
+   printing it. A container restart alone does not verify a host reboot.
    Verify the same container retains its network interface, monitor, DNS
    and HTTPS after a worker restart. Check its running binary by hash. Do not claim
    desktop passthrough until tested inside the worker-created container.

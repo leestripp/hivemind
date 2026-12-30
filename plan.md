@@ -19,6 +19,30 @@ This supersedes the earlier dual-runtime rollout. Daedalus is read-only.
    approvals, invalid combinations, queue/recovery and all three CLIs locally.
    No destructive database or home cleanup. Keep production rollout separate.
 
+## 1.5.5 verification and worker shutdown follow-up
+
+- Published `1.5.5` at `1added0`. The Android build is version 6. The Motorola
+  displayed three and four quota windows without clipping. Desktop pointer
+  checks covered Edit, voice entry and Back.
+- Used a temporary hub, worker, runtime homes and an exec shim with real
+  Kimi Code and Icarus processes. Kimi’s managed model reported three
+  allowance windows. Icarus used Qwen on the LAN. Both reproduced a short
+  test string after a supervisor restart with the same session ID. The
+  other conversation remained empty. No production profile was switched.
+- Isolated tests used all three CLIs with simulated responses for steering
+  and queue checks. A separate loopback proxy dropped traffic mid-turn on
+  Icarus while keeping TCP open. The 60-second watchdog recovered the
+  result in about 63 seconds with one model request and one thread reply.
+- Ten live requests per route gave median times of 40 ms for agents,
+  41 ms for threads and 512 ms for a 512 KiB video range. This short
+  single-client sample leaves limited headroom for high-bitrate playback.
+- Testing exposed stale Podman exec records on service stop. The shutdown
+  regression failed on the tag. The worker follow-up drains execs on
+  SIGTERM. On AerynOS, stopping left zero execs. Starting only the worker
+  brought back the stopped container and the same Codex session within
+  four seconds. Verified GPU, Wayland, audio, workspace, network and
+  startup configuration. A physical reboot remains untested.
+
 ## Android media sharing
 
 - **Share** on image and video rows and fullscreen viewers opens the Android

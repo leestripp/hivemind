@@ -174,6 +174,8 @@ public:
     /// with the new spec so env-affecting updates (Phase 60 secret grants,
     /// model, prompt) propagate without a worker restart.
     void spawn(const AgentSpec& spec);
+    /// Refuse further spawns and reap existing execs without deleting containers.
+    void shutdown();
     void stop(const std::string& agent_id);
     /// Roster delete: stop the brain AND destroy its container + env file
     /// + home dir (best-effort; agent row is already gone server-side).
@@ -196,6 +198,7 @@ public:
 private:
     EventFn on_event_;
     mutable std::mutex m_;
+    bool shutting_down_ = false;
     std::unordered_map<std::string, std::unique_ptr<AgentProcess>> agents_;
 };
 
