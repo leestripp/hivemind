@@ -105,7 +105,8 @@ bool AuthStore::has_scope(const std::vector<std::string>& scopes,
 
 bool AuthStore::ensure_master_key(bool print) {
     if (!list().empty()) return false;
-    std::string raw = create_key("master", "admin");
+    const auto raw = OmniNet::Token::generateApiKey("hm");
+    if (!insert_key("master", "admin", raw, true)) return false;
     if (print) {
         std::cout << "\n"
             "════════════════════════════════════════════════════════════\n"
@@ -122,16 +123,29 @@ bool AuthStore::ensure_master_key(bool print) {
 std::string AuthStore::create_key(const std::string& name,
                                   const std::string& scopes) {
     std::string raw = OmniNet::Token::generateApiKey("hm");
-    std::string hash = OmniNet::Token::hashToken(raw);
+    insert_key(name, scopes, raw, false);
+    return raw;
+}
+
+bool AuthStore::import_master_key(const std::string& raw) {
+    if (!raw.starts_with("hm_") || raw.size() != 27 ||
+        raw.find_first_not_of("0123456789ABCDEFGHJKMNPQRSTVWXYZ", 3) != std::string::npos)
+        throw std::invalid_argument("Invalid HiveMind API key format");
+    return insert_key("master", "admin", raw, true);
+}
+
+bool AuthStore::insert_key(const std::string& name, const std::string& scopes,
+                           const std::string& raw, bool bootstrap) {
+    const auto hash = OmniNet::Token::hashToken(raw);
     // Public id: key prefix for display/revocation (never the secret part).
-    std::string id = raw.substr(0, raw.find('_', 3) == std::string::npos
+    std::string id = bootstrap ? "master" : raw.substr(0, raw.find('_', 3) == std::string::npos
                                       ? 12 : raw.find('_', 3));
 
     sqlite3* db = open_conn();
     sqlite3_stmt* st = nullptr;
     const char* sql =
         "INSERT INTO api_keys (id, name, key_hash, scopes, created_at, revoked)"
-        " VALUES (?,?,?,?,?,0)";
+        " SELECT ?,?,?,?,?,0 WHERE ?=0 OR NOT EXISTS (SELECT 1 FROM api_keys)";
     if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
         std::string msg = sqlite3_errmsg(db);
         sqlite3_close(db);
@@ -142,11 +156,13 @@ std::string AuthStore::create_key(const std::string& name,
     bind_text(st, 3, hash);
     bind_text(st, 4, scopes.empty() ? "agent" : scopes);
     bind_text(st, 5, iso_now());
+    sqlite3_bind_int(st, 6, bootstrap ? 1 : 0);
     bool ok = sqlite3_step(st) == SQLITE_DONE;
+    const bool inserted = ok && sqlite3_changes(db) == 1;
     sqlite3_finalize(st);
     sqlite3_close(db);
     if (!ok) throw std::runtime_error("AuthStore insert failed");
-    return raw;
+    return inserted;
 }
 
 std::optional<std::vector<std::string>>

@@ -1,9 +1,5 @@
 // =============================================================================
 // migration_ops — see migration_ops.h. Implementation notes:
-//  * run_cmd forks/execs with a drained pipe (house rule: never leave a
-//    child's stdout/stderr unread — a full pipe deadlocks the child).
-//  * tar archives carry ".hive-agent/<Name>/..." members, so extraction
-//    into the target workspace root re-creates the state dir in place.
 // =============================================================================
 
 #include "migration_ops.h"
@@ -24,6 +20,7 @@
 #include <sys/wait.h>
 
 #include "runner.h"
+#include "hivemind/CliProfile.h"
 
 namespace hwmigration {
 namespace {
@@ -86,50 +83,13 @@ std::string b64_dec_impl(const std::string& in) {
     return out;
 }
 
-// ─── process runner (drained pipe) ──────────────────────────────────────────
-
-/// Run argv, capturing stdout+stderr into `out`. Returns the exit code
-/// (-1 on fork/pipe failure). Never leaves the pipe unread.
-int run_cmd(const std::vector<std::string>& argv, std::string* out) {
-    int fds[2];
-    if (pipe(fds) != 0) return -1;
-    const pid_t pid = fork();
-    if (pid == 0) {
-        dup2(fds[1], STDOUT_FILENO);
-        dup2(fds[1], STDERR_FILENO);
-        close(fds[0]);
-        close(fds[1]);
-        std::vector<char*> av;
-        av.reserve(argv.size() + 1);
-        for (const auto& a : argv) av.push_back(const_cast<char*>(a.c_str()));
-        av.push_back(nullptr);
-        execvp(av[0], av.data());
-        _exit(127);
-    }
-    close(fds[1]);
-    if (pid < 0) { close(fds[0]); return -1; }
-    if (out) {
-        out->clear();
-        std::array<char, 4096> buf;
-        ssize_t n;
-        while ((n = read(fds[0], buf.data(), buf.size())) > 0)
-            out->append(buf.data(), size_t(n));
-    } else {
-        // Still drain — a full pipe would deadlock the child.
-        std::array<char, 4096> buf;
-        while (read(fds[0], buf.data(), buf.size()) > 0) {}
-    }
-    close(fds[0]);
-    int st = 0;
-    waitpid(pid, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-}
-
 // ─── staging helpers ────────────────────────────────────────────────────────
 
 std::mutex g_file_m;  // staging file ops (chunks arrive on the WS thread)
 
 fs::path staging_dir(const Ctx& ctx, const std::string& job) {
+    if(job.empty() || job.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos)
+        throw std::invalid_argument("invalid migration ID");
     return ctx.staging_root / job;
 }
 
@@ -164,6 +124,8 @@ void do_export(const Ctx& ctx, const json& f) {
         const std::string wr = ctx.hooks.workspace_root_of(agent);
         if (!wr.empty()) root = wr;
     }
+    if(f.value("source_host",false))root=hwrunner::host_workspace(name);
+    if(name=="."||name==".."||name.find('/')!=std::string::npos)return err("invalid name");
     const fs::path home = root / ".hive-agent" / name;
     if (!fs::is_directory(home))
         return err("no state dir for '" + name + "' on this worker");
@@ -171,13 +133,24 @@ void do_export(const Ctx& ctx, const json& f) {
     const fs::path dir = staging_dir(ctx, job);
     std::error_code ec;
     fs::create_directories(dir, ec);
-    const fs::path arc = dir / "export.tar.zst";
-    if (!fs::exists(arc, ec)) {  // idempotent: reuse a prior archive
-        std::string out;
-        if (run_cmd({"tar", "--zstd", "-C", root.string(), "-cf",
-                     arc.string(), ".hive-agent/" + name},
-                    &out) != 0)
-            return err("tar failed: " + out);
+    const fs::path arc = dir / "export.json";
+    {
+        // Never tar a CLI profile, settings DB or conversation log. Transfer
+        // only the explicit notes file in a typed, path-free envelope.
+        json payload={{"format","hive-notes-v1"},{"agent",agent}};
+        auto notes=home/"memory/memory.json";
+        if(fs::is_symlink(root/".hive-agent")||fs::is_symlink(home)||fs::is_symlink(home/"memory")||fs::is_symlink(notes))
+            return err("unsafe notes path");
+        if(fs::exists(notes)){
+            if(!fs::is_regular_file(notes)||fs::file_size(notes)>8*1024*1024)return err("invalid notes file");
+            auto data=json::parse(std::ifstream(notes),nullptr,false);
+            if(!data.is_object())return err("cannot read agent notes");
+            payload["notes"]=data;
+        }
+        std::ofstream out(arc);
+        out<<payload.dump();
+        out.close();
+        if(!out)return err("cannot stage agent notes");
     }
     ctx.send({{"op", "agent_export_ready"},
               {"job_id", job},
@@ -187,7 +160,7 @@ void do_export(const Ctx& ctx, const json& f) {
 
 void do_data_begin(const Ctx& ctx, const json& f) {
     const std::string job = f.value("job_id", "");
-    const fs::path arc = staging_dir(ctx, job) / "export.tar.zst";
+    const fs::path arc = staging_dir(ctx, job) / "export.json";
     std::error_code ec;
     if (!fs::exists(arc, ec)) {
         // Sweep re-drive without a fresh export: ask the hub to re-export.
@@ -238,7 +211,7 @@ void do_data_chunk(const Ctx& ctx, const json& f) {
     const fs::path dir = staging_dir(ctx, job);
     std::error_code ec;
     fs::create_directories(dir, ec);
-    const fs::path imp = dir / "import.tar.zst";
+    const fs::path imp = dir / "import.json";
     std::ofstream out(imp,
                       std::ios::binary | (seq == 0 ? std::ios::trunc
                                                    : std::ios::app));
@@ -253,7 +226,7 @@ hwfleet::AgentSpec spec_from_import(const json& f) {
     hwfleet::AgentSpec spec;
     spec.id = f.value("agent_id", "");
     spec.name = f.value("name", "");
-    spec.model = f.value("model", "");
+    spec.cli = hivemind::cli::profile(f.value("cli", json::object()));
     spec.memory = f.value("memory", "");
     spec.cpus = f.value("cpus", 0.0);
     spec.type = f.value("type", "");
@@ -263,9 +236,6 @@ hwfleet::AgentSpec spec_from_import(const json& f) {
         f.value("host_tcp_ports", json::array()), port_error);
     if (!ports) throw std::invalid_argument(port_error);
     spec.host_tcp_ports = std::move(*ports);
-    // The hub replays the FULL spawn spec (llm, prompt, secrets) on its
-    // routine reconcile after the roster flip — a partial spec here is
-    // enough to provision the runtime and restore the state dir.
     return spec;
 }
 
@@ -275,7 +245,7 @@ void do_import(const Ctx& ctx, const json& f) {
         ctx.send({{"op", "agent_import_error"}, {"job_id", job}, {"error", e}});
     };
     const fs::path dir = staging_dir(ctx, job);
-    const fs::path imp = dir / "import.tar.zst";
+    const fs::path imp = dir / "import.json";
     std::error_code ec;
     if (!fs::exists(imp, ec))
         return fail("import archive missing (transfer incomplete?)");
@@ -283,72 +253,44 @@ void do_import(const Ctx& ctx, const json& f) {
     hwfleet::AgentSpec spec = spec_from_import(f);
     const bool host = spec.host_agent;
     fs::path root = ctx.ws;
-    if (host) {
-        root = hwrunner::host_workspace(spec.name);
-        if (!hwrunner::host_agent_provisioned(spec.name)) {
-            // Same auto-provision path as Fleet::spawn (Phase 72).
-            std::string out;
-            const int rc = hwrunner::run_as_user(
-                "root",
-                {"/usr/local/sbin/hivex-provision",
-                 hwrunner::host_user(spec.name), hwrunner::current_user(),
-                 hwrunner::hive_agent_binary(), root.string()},
-                "", &out);
-            if (rc != 0 || !hwrunner::host_agent_provisioned(spec.name))
-                return fail("host provisioning failed: " + out);
+    if(host && !hwrunner::g_allow_host_agents)return fail("host agents disabled");
+    {
+        if(host && !hwrunner::host_agent_provisioned(spec.name))return fail("provision target host account first");
+        if(host)root=hwrunner::host_workspace(spec.name);
+        if(spec.name.empty()||spec.name=="."||spec.name==".."||spec.name.find('/')!=std::string::npos)
+            return fail("invalid agent name");
+        auto payload=json::parse(std::ifstream(imp),nullptr,false);
+        if(!payload.is_object() || payload.value("format","")!="hive-notes-v1" ||
+           payload.value("agent","")!=spec.id)return fail("invalid portable notes");
+        if(payload.contains("notes")){
+            const auto home=root/".hive-agent"/spec.name;
+            const auto notes=home/"memory/memory.json";
+            if(!payload["notes"].is_object() || fs::is_symlink(root/".hive-agent")||
+                fs::is_symlink(home)||fs::is_symlink(home/"memory")||fs::is_symlink(notes))return fail("unsafe notes path");
+            fs::create_directories(notes.parent_path());
+            if(fs::exists(notes)){
+                if(json::parse(std::ifstream(notes),nullptr,false)!=payload["notes"])
+                    return fail("destination has different notes; source retained");
+            }else{
+                std::ofstream out(notes,std::ios::noreplace);
+                out<<payload["notes"].dump();
+                out.close();
+                if(!out)return fail("unable to restore notes");
+            }
         }
-        std::string out;
-        if (hwrunner::run_as_user(
-                hwrunner::host_user(spec.name),
-                {"tar", "--zstd", "-xf", imp.string(), "-C", root.string()},
-                "", &out) != 0)
-            return fail("extract failed: " + out);
-    } else {
-        std::string out;
-        if (run_cmd({"tar", "--zstd", "-xf", imp.string(), "-C",
-                     root.string()},
-                    &out) != 0)
-            return fail("extract failed: " + out);
+        // Start only with the full hub spec after placement. Target readiness
+        // gates source cleanup, with the private profile left on its rig.
+        fs::remove_all(dir,ec);
+        ctx.send({{"op","agent_import_done"},{"job_id",job}});
+        return;
     }
-
-    try {
-        if (ctx.hooks.spawn_agent) ctx.hooks.spawn_agent(spec);
-    } catch (const std::exception& e) {
-        return fail(std::string("spawn failed: ") + e.what());
-    }
-    fs::remove_all(dir, ec);  // target staging dies with the job
-    ctx.send({{"op", "agent_import_done"}, {"job_id", job}});
 }
 
 void do_cleanup(const Ctx& ctx, const json& f) {
     const std::string job = f.value("job_id", "");
-    const std::string agent = f.value("agent_id", "");
-    const std::string name = f.value("name", "");
     std::error_code ec;
-    const std::string hx = ctx.hooks.host_user_of
-                               ? ctx.hooks.host_user_of(agent) : "";
-    if (hx.empty()) {
-        // Container source: fleet teardown stops the brain and destroys
-        // the container + its state dir.
-        if (ctx.hooks.remove_agent) {
-            try { ctx.hooks.remove_agent(agent); }
-            catch (const std::exception& e) {
-                std::cerr << "migration cleanup: remove " << agent
-                          << " failed: " << e.what() << "\n";
-            }
-        }
-    } else {
-        // Host source: remove ONLY the state dir as the hivex user —
-        // it lives in the HOST workspace (never the shared staging ws).
-        // The unix account itself stays — a rollback respawns on it.
-        hwrunner::run_as_user(hx,
-                              {"rm", "-rf",
-                               (fs::path(hwrunner::host_workspace(name)) /
-                                ".hive-agent" / name).string()},
-                              "", nullptr);
-    }
-    fs::remove_all(staging_dir(ctx, job), ec);
-    ctx.send({{"op", "agent_cleanup_done"}, {"job_id", job}});
+        fs::remove_all(staging_dir(ctx,job),ec);
+        ctx.send({{"op","agent_cleanup_done"},{"job_id",job}});
 }
 
 void do_abort(const Ctx& ctx, const json& f) {
@@ -357,38 +299,14 @@ void do_abort(const Ctx& ctx, const json& f) {
 }
 
 void do_teardown(const Ctx& ctx, const json& f) {
-    // Rollback after placement: the target may hold a half-imported or
-    // fully running copy of the agent. Stop it and remove its state so
-    // the respawned source is the ONLY live copy. Everything is
-    // best-effort/idempotent (job ids are unique fleet-wide, so a
-    // not-actually-imported agent simply has nothing to remove). The
-    // unix account of a host agent is NEVER touched here.
     const std::string agent = f.value("agent_id", "");
-    const std::string name = f.value("name", "");
     if (ctx.hooks.is_running && ctx.hooks.is_running(agent)) {
         try { if (ctx.hooks.stop_agent) ctx.hooks.stop_agent(agent); }
         catch (const std::exception&) {}
         for (int i = 0; i < 150 && ctx.hooks.is_running(agent); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
-    const std::string hx = ctx.hooks.host_user_of
-                               ? ctx.hooks.host_user_of(agent) : "";
-    if (hx.empty()) {
-        if (ctx.hooks.remove_agent) {
-            try { ctx.hooks.remove_agent(agent); }
-            catch (const std::exception&) {}
-        }
-    } else if (!name.empty()) {
-        hwrunner::run_as_user(
-            hx, {"rm", "-rf",
-                 (fs::path(hwrunner::host_workspace(name)) /
-                  ".hive-agent" / name).string()},
-            "", nullptr);
-    }
-    std::error_code ec;
-    fs::remove_all(staging_dir(ctx, f.value("job_id", "")), ec);
-    // No ack frame: the hub never awaits teardown (rollback already
-    // respawned the source; this is hygiene on the losing side).
+    return do_abort(ctx,f);
 }
 
 }  // namespace

@@ -158,69 +158,6 @@ TEST(search_skills_does_not_throw) {
 }
 
 // ============================================================================
-// Regression test: LLMClient must NOT auto-activate skills on user prompts.
-//
-// Background: an earlier "B3 fix" auto-called find_relevant_skills() on every
-// user prompt and activated the matches. Substring matching produced false
-// positives (e.g. the word "bug" matched the skill gdb-crash-debugger via the
-// substring "debugging" in its description), so on a fresh session skills
-// would appear active without the user asking for them. The fix removed the
-// auto-activation block; activation is now exclusively LLM-driven via the
-// load_skill tool. This test statically guards against the block being
-// reintroduced.
-// ============================================================================
-TEST(llmclient_does_not_auto_activate_on_prompts) {
-    // Locate LLMClient.cpp relative to the project root (we are run from build/).
-    // Walk up from CWD until we find a src/api/LLMClient.cpp.
-    std::filesystem::path candidate = std::filesystem::current_path();
-    std::filesystem::path llmclient;
-    for (int i = 0; i < 6; ++i) {
-        llmclient = candidate / "src" / "api" / "LLMClient.cpp";
-        if (std::filesystem::exists(llmclient)) break;
-        if (candidate.has_parent_path()) {
-            candidate = candidate.parent_path();
-        } else {
-            break;
-        }
-    }
-    if (!std::filesystem::exists(llmclient)) {
-        std::cerr << "SKIP: could not locate src/api/LLMClient.cpp" << std::endl;
-        return 0;
-    }
-
-    std::ifstream in(llmclient);
-    CHECK(in.is_open());
-
-    std::string content((std::istreambuf_iterator<char>(in)),
-                         std::istreambuf_iterator<char>());
-
-    // The forbidden pattern: a call to find_relevant_skills inside the
-    // main user-prompt handling path, followed by activate_skill.
-    // We use a single regex-style substring check (no <regex> dependency).
-    auto contains = [](const std::string& hay, const std::string& needle) {
-        return hay.find(needle) != std::string::npos;
-    };
-
-    // The auto-activation block looked like:
-    //     if (SkillManager* sm = SkillManager::get_instance()) {
-    //         auto relevant = sm->find_relevant_skills(user_prompt);
-    //         for (const auto& skill : relevant) {
-    //             ...
-    //             if (sm->activate_skill(skill)) {
-    //                 LOG_INFO("Auto-activated skill: ...");
-    //             }
-    //         }
-    //     }
-    // We forbid the combo of "find_relevant_skills" + "Auto-activated skill"
-    // appearing together in the file. Each alone is fine (the function still
-    // exists and is exposed via the API); the combination is the bug.
-    const bool has_find  = contains(content, "find_relevant_skills");
-    const bool has_auto  = contains(content, "Auto-activated skill");
-    CHECK(!has_find || !has_auto);
-    return 0;
-}
-
-// ============================================================================
 // MAIN
 // ============================================================================
 
@@ -236,7 +173,6 @@ int main() {
     local_failures += test_deactivate_inactive_skill_returns_false();
     local_failures += test_get_all_cached_skills_is_map();
     local_failures += test_search_skills_does_not_throw();
-    local_failures += test_llmclient_does_not_auto_activate_on_prompts();
 
     // Cleanup singleton
     SkillManager::delete_default();

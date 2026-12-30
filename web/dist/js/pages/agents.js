@@ -3,8 +3,8 @@
 import { API } from '../api.js';
 import { $, esc } from '../util.js';
 import { avatarSrc } from '../avatars.js';
-import { openAgentModal } from '../agent-modal.js?v=20261027a';
-import { openMigrationModal } from '../migration-modal.js?v=20261027a';
+import { openAgentModal } from '../agent-modal.js?v=20261230c';
+import { openMigrationModal } from '../migration-modal.js?v=20261230c';
 
 function fmtDate(iso) {
   const d = new Date(iso);
@@ -125,14 +125,17 @@ async function refresh() {
           <span class="badge st-${status}" title="state: ${esc(brain || 'idle')}">${label}</span>
         </div>
         <div class="agent-meta">
-          <div><span>Model</span>${esc(a.model || 'default')}</div>
+          <div><span>Engine</span>${esc(a.cli?.engine || 'Select a CLI')}</div>
+          <div><span>Model</span>${esc(a.cli?.model || 'default')}</div>
+          ${a.cli?.engine ? '<div><span>Runtime</span>' + esc(a.cli_status?.error_code ||
+            (a.cli_status?.profile?.engine === a.cli.engine ? a.state : 'Pending')) + '</div>' : ''}
           <div><span>Workspace</span>${esc(a.workspace_mode || 'shared')}</div>
           ${a.type ? `<div><span>Type</span>⚡ ${esc(a.type)}</div>` : ''}
           <div><span>Created</span>${fmtDate(a.created_at)}</div>
         </div>
         <div class="agent-actions">
           <button class="btn btn-sm" data-edit="${esc(a.id)}" title="Edit agent (worker, type, model…)">✎ Edit</button>
-          <button class="btn btn-sm" data-migrate="${esc(a.id)}" title="Move this agent and its state to another worker">⇄ Migrate</button>
+          <button class="btn btn-sm" data-migrate="${esc(a.id)}" title="Move this agent and its personal notes to another worker">⇄ Migrate</button>
           <button class="btn btn-sm" data-screen="${esc(a.id)}" title="Live container desktop (Phase 6)">🖥 Computer</button>
         </div>`;
       card.querySelector('[data-edit]').addEventListener('click',
@@ -141,6 +144,26 @@ async function refresh() {
         () => showMigrationModal(a));
       card.querySelector('[data-screen]').addEventListener('click',
         () => openScreen(a.id, a.name));
+      const approval = a.cli_status?.approval;
+      if (approval) {
+        const detail = document.createElement('pre');
+        detail.textContent = approval.detail;
+        card.appendChild(detail);
+        for (const approved of [false, true]) {
+          const button = document.createElement('button');
+          button.className = 'btn';
+          button.textContent = approved ? 'Allow once' : 'Deny';
+          button.onclick = async () => {
+            button.disabled = true;
+            try {
+              await API.post('/api/agents/' + a.id + '/approval',
+                {task: approval.task, id: approval.id, approved});
+              detail.textContent = 'Decision sent';
+            } catch (error) { detail.textContent = error.message; }
+          };
+          card.appendChild(button);
+        }
+      }
       sub.appendChild(card);
       }
     }

@@ -313,9 +313,19 @@ SubprocessResult Subprocess::execute_shell(const std::string& command,
 SubprocessResult Subprocess::execute_combined(const std::string& command,
                                               const std::string& cwd,
                                               int timeout_ms,
-                                              OutputChunkFn output_chunk_cb) {
+                                              OutputChunkFn output_chunk_cb,
+                                              std::string extra_env) {
     SubprocessResult result;
-    
+    // Pass a single scoped variable to a trusted helper. Never change the
+    // parent environment or include the value in command arguments.
+    std::vector<char*> child_env;
+    if (!extra_env.empty()) {
+        child_env.push_back(extra_env.data());
+        for (char** entry = environ; entry && *entry; ++entry)
+            child_env.push_back(*entry);
+        child_env.push_back(nullptr);
+    }
+
     // Use shell to execute the command
     int pipe_stdout[2], pipe_stderr[2];
     
@@ -366,7 +376,8 @@ SubprocessResult Subprocess::execute_combined(const std::string& command,
         }
         
         // Execute via shell
-        execl("/bin/sh", "sh", "-c", command.c_str(), (char*)nullptr);
+        execle("/bin/sh", "sh", "-c", command.c_str(), (char*)nullptr,
+               child_env.empty() ? environ : child_env.data());
         
         // If we get here, exec failed
         _exit(127);

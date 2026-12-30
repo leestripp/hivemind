@@ -66,9 +66,9 @@ int main() {
 
     const std::string wkey = wstore.enroll("testrig");
     (void)wkey;
-    auto alpha = agents.create_agent("Alpha", "", "", "", "",
+    auto alpha = agents.create_agent("Alpha", "", "", "",
                                      "testrig");
-    auto beta  = agents.create_agent("Beta",  "", "", "", "",
+    auto beta  = agents.create_agent("Beta",  "", "", "",
                                      "testrig");
 
     // ── 65a: cancel_agent_turns mutes the agent ────────────────────────
@@ -95,9 +95,9 @@ int main() {
     // Fresh pair/thread so the mute test's history doesn't interfere.
     // Breaker: max 3 fan-ins per window (user fan-ins are generation 0
     // and do not count).
-    auto gamma   = agents.create_agent("Gamma", "", "", "", "",
+    auto gamma   = agents.create_agent("Gamma", "", "", "",
                                        "testrig");
-    auto delta   = agents.create_agent("Delta", "", "", "", "",
+    auto delta   = agents.create_agent("Delta", "", "", "",
                                        "testrig");
     const std::string t2 =
         chat.post_agent_message(gamma.id, delta.id, "m1");

@@ -6,7 +6,15 @@
 > the single `hive-client` app (`hive-client/voice/`); do not build, install
 > or launch a separate voice executable.
 
-Status: **PROPOSED 2026-09-30** — awaiting Lee's sign-off before code.
+> **Archived proposal from 30 September 2026.** Later sections also record
+> independent proposals for networking, shares and host agents. The worker
+> still falls back to 4g and 2 CPUs for unset limits. Consult the current
+> [roster API](../api.md#roster), [file sharing](../workspace.md),
+> [host agent guide](../host-agents.md) and [CLI design](../design.md)
+> before using historical examples.
+
+Original proposal follows.
+
 Triggered by Lee's (correct) criticism: defaults sized for the weakest
 rig silently apply to the strongest. Phase 69 made memory/cpus
 configurable PER-AGENT (Bob 32g/12, Forge 16g/8, droplet 4×1536m —

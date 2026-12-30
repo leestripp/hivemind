@@ -44,13 +44,13 @@ function ensureModal() {
         </div>
         <div id="migration-host-warn" class="danger-callout hidden" role="warning">
           <strong>⚠ Bare-metal target</strong>
-          <p>The agent will run directly on the target worker with passwordless sudo — no container and no sandbox. Its state and history move with it.</p>
+          <p>The agent will run directly on the target worker with passwordless sudo — no container and no sandbox. Only personal notes transfer. Provision the CLI account on the target first.</p>
         </div>
         <fieldset class="migration-options">
           <legend>Recovery options</legend>
           <label class="check-row" for="migration-force">
             <input type="checkbox" id="migration-force">
-            <span>Force migration: confirm mid-turn interruption and carry reviewed host TCP grants to the target rig</span>
+            <span>Carry reviewed host TCP grants to the target rig</span>
           </label>
           <label class="check-row" for="migration-no-rollback">
             <input type="checkbox" id="migration-no-rollback">
@@ -131,7 +131,7 @@ export function openMigrationModal(agent, { onComplete = () => {} } = {}) {
   modal.classList.remove('hidden');
   $('migration-title').textContent = `Migrate ${agent.name}`;
   $('migration-subtitle').textContent =
-    'Move the runtime, memory, skills, and conversation state to another online worker.';
+    'Move an idle agent and its personal notes. Native logins and session history stay on the source.';
   $('migration-source').textContent =
     `${agent.worker} · ${agent.host_agent ? 'bare-metal host' : agent.type || 'container'}`;
   $('migration-form').classList.remove('hidden');

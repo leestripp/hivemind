@@ -36,13 +36,7 @@ static const std::string kUrl =
     std::string("ws://127.0.0.1:") + kPort + "/api/workers/channel";
 
 static json hello(const std::string& key) {
-    // Legacy catalog fields remain harmless compatibility input. Current
-    // model configuration is hub-owned and never negotiated per worker.
-    return json{{"op", "hello"},   {"worker", "rig1"}, {"key", key},
-                {"caps", json::object()}, {"proto", 1},
-                {"models", json::array({json{{"name", "legacy-model"},
-                                             {"provider", "legacy"}}})},
-                {"default_model", "legacy-model"}};
+    return json{{"op","hello"},{"worker","rig1"},{"key",key},{"caps",json::object()},{"proto",2}};
 }
 
 int main() {
@@ -65,6 +59,14 @@ int main() {
     }
     assert(up && "channel never started listening");
 
+    {
+        Connection old{kUrl};
+        auto frame = hello(key);
+        frame["proto"] = 1;
+        old.sendText(frame.dump());
+        auto response = old.receiveText();
+        assert(response && json::parse(*response)["op"]=="error");
+    }
     // -- First connection: hello, welcome, online -------------------------
     {
         Connection a{kUrl};
@@ -74,6 +76,8 @@ int main() {
         for (int i = 0; i < 30 && !ch.is_online("rig1"); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         assert(ch.is_online("rig1"));
+        assert(json::parse(*w).at("proto")==2);
+        assert(!ch.supports_cli("rig1",{{"engine","codex"}}));
         // a dies abruptly here (destructor -- no clean close handshake).
     }
 
@@ -119,11 +123,16 @@ int main() {
             }
         });
         std::thread rl([&] { b.readLoop(); });
-        b.sendText(hello(key).dump());
+        auto v2=hello(key);
+        v2["versions"]={1,2,99};
+        v2["caps"]["cli_engines"]={"codex","kimi"};
+        b.sendText(v2.dump());
 
         for (int i = 0; i < 30 && !got_welcome; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         assert(got_welcome && "reconnect: no welcome");
+        assert(ch.supports_cli("rig1",{{"engine","codex"}}));
+        assert(!ch.supports_cli("rig1",{{"engine","icarus"}}));
 
         // Give the old handler's cleanup a window to run; it must NOT wipe
         // the replacement conn.

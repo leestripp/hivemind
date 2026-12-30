@@ -33,12 +33,11 @@ public:
     using HubRouter::HubRouter;
     std::vector<Dispatch> dispatches;
 
-    std::string dispatch(const RosterAgent& agent,
+    bool dispatch_cli(const RosterAgent& agent,
                          const std::string& thread_id,
-                         const std::string& text) override {
-        const std::string task = "trigger-task-" + std::to_string(next_++);
+                         const std::string& text, const std::string& task) override {
         dispatches.push_back({agent.id, thread_id, task, text});
-        return task;
+        return true;
     }
 
     const Dispatch* last_for(const std::string& agent_id) const {
@@ -74,8 +73,8 @@ int main() {
     chat.set_trigger_store(&triggers);
 
     (void)workers.enroll("testrig");
-    auto watcher = agents.create_agent("Watcher", "", "", "", "", "testrig");
-    auto target = agents.create_agent("Target", "", "", "", "", "testrig");
+    auto watcher = agents.create_agent("Watcher", "", "", "", "testrig");
+    auto target = agents.create_agent("Target", "", "", "", "testrig");
     auto target_dm = threads.create_thread("Target", "dm", {target.id});
 
     // A trigger created during a live turn must wait. A second user message

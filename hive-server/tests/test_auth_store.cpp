@@ -35,6 +35,28 @@ int main() {
     assert(AuthStore::has_scope({"admin"}, "agent"));
     assert(AuthStore::has_scope({"admin"}, "read"));
 
+    // Reuse a previous credential only on a clean install.
+    {
+        AuthStore restored{tmp / "new-hub.db"};
+        for (const auto& invalid : {"", "hm_bad", "hmwk_worker", "hm_!!!!!!!!!!!!!!!!!!!!!!!!"}) {
+            bool rejected = false;
+            try { restored.import_master_key(invalid); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            assert(rejected);
+        }
+        assert(restored.list().empty());
+        assert(restored.import_master_key(raw));
+        assert(!restored.ensure_master_key(false));
+        assert(!restored.import_master_key(raw));
+        auto admin = restored.validate(raw);
+        assert(admin && AuthStore::has_scope(*admin, "admin"));
+        assert(restored.list().at(0).id == "master");
+        assert(restored.revoke("master"));
+        assert(!restored.import_master_key(raw));
+        assert(!restored.validate(raw));
+        assert(!store.import_master_key(raw));
+    }
+
     // wrong key rejected
     assert(!store.validate("hm_definitely_wrong_key").has_value());
     // empty key rejected

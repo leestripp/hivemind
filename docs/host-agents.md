@@ -2,14 +2,11 @@
 
 A **host agent** runs **bare-metal on the worker machine** as a real unix
 user (`hivex-<name>`) with **passwordless sudo** — no podman container, no
-sandbox, no noVNC screen. It exists for agents that must administer the
+sandbox. It exists for agents that must administer the
 machine itself: installing packages, managing services, touching files
 outside any container.
 
-## The model: containers and host agents are the same shape
-
-A host agent is NOT a new concept — it is the container model with real
-unix parts substituted for podman parts:
+## Runtime comparison
 
 | | Container agent | Host agent |
 |---|---|---|
@@ -17,12 +14,10 @@ unix parts substituted for podman parts:
 | **Shared workspace** | worker workspace → bind-mounted `/workspace` | the real worker workspace (`--host-workspace-root`) — cwd for every host agent on the rig |
 | **On delete** | container + `home-<id>` + private state permanently removed; shared files kept | unix user + home + private state permanently removed (NO archive); shared files kept |
 
-Same shape, same cleanup boundaries: per-agent state dies with the
-agent; the shared company drive is permanent. If you understand what a
-container agent gets, you already understand what a host agent gets.
+Back up private state before deletion. Shared projects remain on the worker.
 
 The shared drive includes `second-brain/`, the Markdown knowledge base used by
-every agent's `brain` tool. Provisioning grants all `hivex` users write access
+the `brain` tool when enabled. Provisioning grants all `hivex` users write access
 through the shared group and default ACLs. A shared `--host-workspace-root` is
 required for cross-agent brain sharing. Provisioning keeps these directories
 owned by the worker user (the uid mapped into containers), group `hivex`, and
@@ -53,8 +48,9 @@ per-command review:
    the unix user at spawn; deleting one auto-deprovisions.
 3. **Autonomous execution** — host agents run valid tools directly with
    the privileges of their provisioned unix account, including sudo.
-   There is no command-approval queue and no typed API acknowledgment.
-   Existing exec and worker logs provide audit visibility without gating.
+   Native commands follow the [CLI approval policy](cli-agents.md#agent-settings).
+   Approving a command grants it access to that account’s privileges.
+   Review the account and tool grants separately.
 4. **Unmissable UI** — host agents are a first-class **Type** choice in
    the clients' agent dialog ("Bare-Metal ⚠", offered only when the
    selected worker advertises the capability).
@@ -81,8 +77,7 @@ sudo /home/hivemind/hivemind/build/hive-worker/hive-worker \
   install-host-agent-support --worker-user hivemind
 ```
 
-After that, **creating a host agent in a client is the whole flow**:
-Type → Bare-Metal ⚠ → save. At spawn the worker
+Select the bare-metal runtime in the roster editor. At spawn the worker
 auto-provisions via the `hivex-provision` helper, creating:
 
 | Piece | Where |
@@ -91,6 +86,12 @@ auto-provisions via the `hivex-provision` helper, creating:
 | sudoers | `/etc/sudoers.d/hivex-<name>` — `NOPASSWD: ALL` (validated with `visudo -c` before install) |
 | worker launch rights | the hive-worker account may `sudo -u hivex-<name>` run exactly: `tee`/`chmod` of `/home/hivex-<name>/.hive-env` and `/usr/local/bin/hive-agent` |
 | binary | `/usr/local/bin/hive-agent` (shared by all host agents on the rig; source: `--host-agent-binary` / `HIVE_HOST_AGENT_BINARY`, default auto-resolved next to the worker executable) |
+
+For a [CLI profile](cli-agents.md), install the selected executable where
+the supervisor resolves it and provision the account as `hivex-<name>`.
+A login owned by the worker user is separate. Verify `cli_status` after
+startup. Both native tool calls and HiveMind tools run in a privileged
+environment. CLI feature settings cannot limit root privileges.
 
 Manual per-agent provisioning remains for repair/audits:
 
@@ -152,9 +153,7 @@ home dir, which is permanently deleted on delete.
 - `hive-agent --env-file` applies `KEY=VALUE` lines before config load;
   it also accepts the sandbox/workspace/personality vars the container
   path injects, so the agent binary is identical in both worlds.
-- No container means: no noVNC screen, no container image, no
-  restart-on-config-change via podman — the respawn loop treats it as a
-  plain process. Host agents skip `ensure_container` entirely.
+- The worker supervises the process directly and skips `ensure_container`.
 - `memory`/`cpus` caps are podman-only and do not apply to host agents.
 
 ## Runtime descriptor env (2026-10-12)
@@ -166,7 +165,7 @@ which one it landed in (`runtime_env_lines` in fleet.h renders these):
 |-----|-----------|------------|
 | `HIVEMIND_RUNTIME` | `container` | `host` |
 | `HIVEMIND_WORKSPACE_ROOT` | `/workspace` | the shared `--host-workspace-root` path |
-| `HIVEMIND_SKILLS_DIR` | `/skills` (ro mount) | the worker's skill library by host path |
+| Shared skills | `/workspace/.agents/skills/` | `<host-workspace-root>/.agents/skills/` |
 | `HIVEMIND_SERVICE_*` | podman `-e` (8000+ → per-agent host block) | env file, **identity mapping** — the agent binds the advertised port directly (`CONTAINER_BASE == PORT_BASE`), same `service_ports.txt` registry so blocks never collide on the rig |
 
 Worker file ops resolve against the **agent's** workspace root
@@ -175,65 +174,30 @@ Worker file ops resolve against the **agent's** workspace root
 - `share_file` reads the SOURCE from the agent's workspace; the staged
   blob still lands in the shared staging `shared/<share_id>/` so every
   later fetch is runtime-agnostic.
-- Chat attachments: the worker's promote step reads
-  `attachments/<tid>/outgoing/` from the agent's workspace (this fixed
-  QueenBee's silent attach_file loss — the tool reported success while
-  the hub never received the file). The canonical copy stays in
-  staging; `attachments/` also joined the provisioning symlink mapping
-  (incoming/shared) so user→agent attachments land where the agent
-  reads them.
+- The worker promotes `attachments/<tid>/outgoing/` from the agent's
+  workspace into the canonical thread attachment store. Both runtime
+  types use the same thread ID and worker-routed downloads.
 - `file_fetch`/`file_list` accept an `agent` field (hub sends it);
   agent workspace first, staging fallback.
 - Hub-driven `exec` for a host agent runs via the scoped sudo grant
   (`timeout`+`env` wrapped), NEVER `ensure_container`.
 - Host spawn fires `<ws>/.hivemind/boot.sh` detached, same contract as
   the container boot hook.
-- `POST /api/agents/:id/screen/start` returns **409** for host agents
-  (no container to project a screen out of).
 
-The agent's system prompt states the runtime explicitly (host agents
-kept prescribing container remedies for host-side gaps — QueenBee
-audit 2026-10-12).
+## Host browser and screen
 
-## Browser tools on host agents (2026-10-13)
+`POST /api/agents/:id/screen/start` routes through the worker. For a host
+agent, `screen_ctl_host` runs `/usr/local/bin/hive-screen.sh` as the
+dedicated account. The helper uses a per-user display and port slot.
+Websockify listens on the host at `6080 + slot`. No Podman mapping exists.
+The worker checks listener state and caches the screen password under
+its data directory. Protect this directory and keep the listener private.
 
-The container browser stack is baked into the image; a host agent has no
-image, so the four layers land on the HOST instead (first done by
-QueenBee on ubuntu-pc, self-provisioned with her NOPASSWD sudo):
-
-1. **Driver**: `/usr/local/bin/browser_driver.py` (canonical copy from
-   `hive-server/data/`; root-owned). The agent binary hardcodes this
-   path — no driver file = every `browser_*` call errors.
-2. **Screen helper**: `/usr/local/bin/hive-screen.sh` — HOST EDITION:
-   Xvfb :99 only (no Xvnc/websockify; hub screen/Computer view stays
-   409 for host agents by design). Auto-invoked by the driver when the
-   X99 socket is missing; self-heals cold starts, no boot hook needed.
-3. **Playwright + chromium**: system-wide, mirroring the Containerfile —
-   `pip install --break-system-packages playwright`, then
-   `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright playwright install
-   chromium --with-deps` (root for /opt + apt deps; on a GNOME desktop
-   host the libs are already present). The driver globs
-   /opt/ms-playwright first, then `~/.cache/ms-playwright`, then
-   google-chrome/chromium on PATH.
-4. **Display isolation**: the agent's chromium runs on Xvfb :99 owned by
-   the hivex user — it NEVER touches the user's GNOME session unless
-   explicitly pointed there (below). CDP is host-loopback :9222;
-   container browsers are isolated by their own netns, so no clash.
-
-**Login handoff onto the user's desktop** (the noVNC "Computer view"
-equivalent for host agents): set `HIVE_BROWSER_DISPLAY=:0` (or the
-session's display) in the agent's env file via the worker and respawn.
-The user must first grant X access from their session:
-`xhost +SI:localuser:hivex-<name>`. Unset the knob to go back to
-invisible Xvfb. The driver never auto-starts Xvfb over a non-:99 target.
-
-**Hub admin exec on host agents**: `POST /api/agents/:id/container/exec`
-routes through `/usr/local/sbin/hivex-exec` (root-owned, timeout-bounded)
-— the ONE command the worker's sudoers grant whitelists per hivex user
-(Phase 72.1; the Phase 72 timeout(1)/env(1) wrap matched no grant and
-always failed). Refresh helpers after upgrade:
-`sudo <worker-binary> install-host-agent-support --worker-user <user>`,
-then re-run `hivex-provision` for each host agent.
+Verify that the rig has the current host screen scripts, browser driver,
+browser and display dependencies. The bare-metal account cannot use the
+copies in the container image. Inspect [the worker implementation](../hive-worker/src/runner.cpp)
+and [screen script](../hive-server/data/hive-screen.sh) when updating a rig.
+See [computer use](computer-use.md) for the shared viewer workflow.
 
 ## API
 

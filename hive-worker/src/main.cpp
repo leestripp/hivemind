@@ -14,6 +14,8 @@
 #include "runner.h"
 #include "hostagent.h"
 #include "fleet.h"
+#include "TaskJournal.h"
+#include "hivemind/CliProfile.h"
 #include "migration_ops.h"
 #include "heartbeat_watchdog.h"
 #include "StarterSkills.h"
@@ -68,8 +70,21 @@ static std::unordered_map<std::string, std::string> pushes;
 
 // Phase B (v2): the fleet. Events from in-container hive-agent processes
 // are forwarded to the server; set once the channel is up (see below).
+static std::mutex link_mutex;
+static std::function<void(const json&)> link_send;
+static std::unique_ptr<hwfleet::TaskJournal> g_tasks;
+// Destroy the fleet before the receipt store and outbound link it uses.
 static std::unique_ptr<hwfleet::Fleet> g_fleet;
-static std::function<void(const json&)> g_send_frame;  // set per connection
+static void g_send_frame(const json& f) {
+    std::lock_guard lk(link_mutex);
+    if (link_send) link_send(f);
+}
+struct WorkerLink {
+    ~WorkerLink() {
+        std::lock_guard lk(link_mutex);
+        link_send={};
+    }
+};
 
 // ── 2026-10-11 (Plan.md "Agent File Sharing") ─────────────────────────
 // share_file staging helpers: uuid + filename sanitizing. The blob is
@@ -277,6 +292,15 @@ int main(int argc, char* argv[]) {
         if (i + 1 >= argc) break;
         if (a == "--server") server = argv[++i];
         else if (a == "--key") key = argv[++i];
+        else if (a == "--key-file") {
+            // Accept a systemd credential without exposing the key in argv.
+            std::ifstream credential(argv[++i]);
+            if (!(credential >> key) || !key.starts_with("hmwk_") ||
+                key.size() != 29 || (credential >> std::ws).peek() != EOF) {
+                std::cerr << "Invalid worker credential file\n";
+                return 2;
+            }
+        }
         else if (a == "--name") name = argv[++i];
         else if (a == "--caps") caps = argv[++i];
         else if (a == "--host-workspace-root")
@@ -286,7 +310,7 @@ int main(int argc, char* argv[]) {
     }
     if (key.empty() || name.empty()) {
         std::cerr << "usage: hive-worker --server ws://host:8423 "
-                     "--key hmwk_... --name <worker> [--caps '{...}']\n";
+                     "(--key hmwk_... | --key-file PATH) --name <worker> [--caps '{...}']\n";
         return 2;
     }
     // Phase 35: advertise GPU capability. /dev/kfd is the AMD kernel
@@ -299,6 +323,7 @@ int main(int argc, char* argv[]) {
             c["gpu"] = "amd";
         // Phase 72: the hub gates host-agent creation/moves on this cap.
         c["host_agents"] = hwrunner::g_allow_host_agents;
+        c["cli_engines"] = hivemind::cli::engines();
         caps = c.dump();
     }
     // Ensure the shared skill-library location exists before any agent
@@ -313,15 +338,32 @@ int main(int argc, char* argv[]) {
     // Phase 73: stale migration staging never survives a restart (the
     // hub's sweep re-drives export/transfer for in-flight jobs).
     std::error_code mig_ec;
-    fs::remove_all(worker_workspace() / "migrations", mig_ec);
+    fs::remove_all(fs::path(hwrunner::worker_dir()) / "migrations", mig_ec);
+    // A dropped WebSocket or dead agent pipe must return EPIPE instead of
+    // killing the worker with in-flight receipts and CLI sessions.
+    std::signal(SIGPIPE, SIG_IGN);
+    g_tasks=std::make_unique<hwfleet::TaskJournal>(
+        fs::path(std::getenv("HOME")?std::getenv("HOME"):".")/".local/state/hive-worker/replies");
     g_fleet = std::make_unique<hwfleet::Fleet>(
         [](const std::string& agent_id, const json& ev) {
-            if (!g_send_frame) return;     // between connections: drop
             const std::string kind = ev.value("ev", "");
             json f;
             if (kind == "ready")
                 f = {{"op","agent_status"},{"agent",agent_id},
-                     {"state","ready"}};
+                     {"state","ready"},{"capabilities",ev.value("capabilities",json::object())}};
+            else if(kind=="steer_result")
+                f={{"op","steer_result"},{"agent",agent_id},{"id",ev.value("id","")},
+                   {"task",ev.value("task","")},{"accepted",ev.value("accepted",false)}};
+            else if(kind=="ack")
+                f={{"op","task_ack"},{"agent",agent_id},{"task",ev.value("task","")},{"stage",ev.value("stage","")}};
+            else if(kind=="error")
+                f={{"op","agent_status"},{"agent",agent_id},{"state","error"},{"error_code",ev.value("code","startup_failed")}};
+            else if (kind == "approval")
+                f = {{"op","task_approval"},{"agent",agent_id},{"task",ev.at("task")},
+                     {"id",ev.at("id")},{"detail",ev.at("detail")}};
+            else if (kind == "usage")
+                f = {{"op","task_usage"},{"agent",agent_id},{"task",ev.at("task")},
+                     {"usage",ev.at("usage")}};
             else if (kind == "delta")
                 f = {{"op","task_delta"},{"agent",agent_id},
                      {"task",ev.value("task","")},
@@ -362,6 +404,7 @@ int main(int argc, char* argv[]) {
                      {"attachments", std::move(atts)}};
                 // Phase 64: per-turn stats (tokens/cache/iterations)
                 // pass through untouched when the agent sent them.
+                if(ev.contains("error_code"))f["error_code"]=ev.at("error_code");
                 if (ev.contains("stats") && ev["stats"].is_object())
                     f["stats"] = ev["stats"];
                 if (ev.contains("background_active"))
@@ -370,10 +413,6 @@ int main(int argc, char* argv[]) {
             else if (kind == "send_agent_message")
                 f = {{"op","agent_msg"},{"agent",agent_id},
                      {"target",ev.value("target","")},
-                     {"text",ev.value("text","")}};
-            // Phase 44: message_user tool -> hub User Inbox thread.
-            else if (kind == "send_user_message")
-                f = {{"op","user_msg"},{"agent",agent_id},
                      {"text",ev.value("text","")}};
             // Background activity gates agent_idle event triggers. Natural
             // exit additionally nudges the thread that started the process.
@@ -522,6 +561,8 @@ int main(int argc, char* argv[]) {
                 f = {{"op","agent_log"},{"agent",agent_id},
                      {"event",ev}};
             if (f.is_null()) return;   // share_create_req worker-side fail
+            if(f.value("op","").starts_with("task_") && f.value("task","").starts_with("cli-") &&
+               !g_tasks->record(f))return;
             try { g_send_frame(f); } catch (...) {}
         });
 
@@ -651,7 +692,7 @@ int main(int argc, char* argv[]) {
         try {
             Connection ws{url};
             ws.sendText(json{{"op","hello"},{"worker",name},{"key",key},
-                             {"caps",json::parse(caps)},{"proto",1}}.dump());
+                             {"caps",json::parse(caps)},{"proto",hivemind::cli::kProtocol},{"versions",{hivemind::cli::kProtocol}}}.dump());
 
             // Handshake + protocol frames share ONE onText/readLoop path.
             // receiveText() for the welcome was a silent frame-eater: its
@@ -672,7 +713,7 @@ int main(int argc, char* argv[]) {
                 std::lock_guard lk(send_m);
                 ws.sendText(f.dump());
             };
-            g_send_frame = send_frame;
+            WorkerLink link_guard;
             std::atomic<bool> dead{false};
             std::atomic<uint64_t> heartbeat_acks{0};
             auto connected_at = std::chrono::steady_clock::now();
@@ -718,6 +759,10 @@ int main(int argc, char* argv[]) {
                     const std::string op0 = frame.value("op", "");
                     if (op0 == "welcome" || op0 == "error") {
                         { std::lock_guard lk(hs_m); welcome_j = frame; }
+                        if(op0=="welcome"){
+                            std::lock_guard lk(link_mutex);
+                            link_send=send_frame;
+                        }
                         welcomed = true;
                         hs_cv.notify_all();
                     }
@@ -728,14 +773,9 @@ int main(int argc, char* argv[]) {
                     heartbeat_acks.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
-                if (op != "exec") {
-                    json shown = frame;
-                    // Never log injected credentials (Phase 43 llm block).
-                    if (shown.contains("llm") && shown["llm"].is_object() &&
-                        shown["llm"].contains("api_key"))
-                        shown["llm"]["api_key"] = "…";
-                    std::cout << "worker: frame: " << shown.dump() << "\n";
-                }
+                // Frame bodies include grants, task text and MCP configuration.
+                if (op == "agent_spawn" || op == "agent_stop" || op == "task" || op == "cancel")
+                    std::cout << "worker: " << op << "\n";
 
                 // -- v2 fleet ops (Plan.md Phase B) --------------------
                 if (op == "agent_spawn") {
@@ -748,12 +788,7 @@ int main(int argc, char* argv[]) {
                             hwfleet::AgentSpec spec;
                             spec.id            = aid;
                             spec.name          = specj.value("name","");
-                            spec.model         = specj.value("model","");
-                            spec.api_host      = specj.value("api_host","");
-                            spec.chat_endpoint = specj.value("chat_endpoint","");
-                            spec.provider      = specj.value("provider","");
-                            spec.max_context   = specj.value("max_context",0L);
-                            spec.temperature   = specj.value("temperature",-1.0);
+                            spec.cli = hivemind::cli::profile(specj.value("cli", json::object()));
                             spec.system_prompt = specj.value("system_prompt","");
                             spec.mcp_servers   = specj.value("mcp_servers",
                                                              json::array());
@@ -861,6 +896,30 @@ int main(int argc, char* argv[]) {
                     }).detach();
                     return;
                 }
+                if(op=="approval_reply"){
+                    if(g_tasks->resume(frame).value("stage","")=="started")
+                        g_fleet->send_to(frame.value("agent_id",""),frame);
+                    return;
+                }
+                if(op=="steer"){
+                    auto receipt=g_tasks->resume(frame);
+                    auto aid=frame.value("agent_id","");
+                    if(receipt.value("stage","")!="started" || !g_fleet->send_to(aid,frame))
+                        g_send_frame({{"op","steer_result"},{"agent",aid},{"task",frame.value("task","")},
+                                      {"id",frame.value("id","")},{"accepted",false}});
+                    return;
+                }
+                if(op=="result_ack"){
+                    g_tasks->acknowledge(frame);
+                    return;
+                }
+                if(op=="task_resume"){
+                    auto reply=g_tasks->resume(frame);
+                    if(frame.value("cancel",false)&&reply.value("op","")=="task_snapshot")
+                        g_fleet->send_to(frame.value("agent_id",""),{{"op","cancel"},{"task",frame.value("task","")}});
+                    g_send_frame(reply);
+                    return;
+                }
                 if (op == "task" || op == "cancel" ||
                     op == "routine_resp" || op == "trigger_resp" ||
                     op == "secret_resp" ||
@@ -869,16 +928,16 @@ int main(int argc, char* argv[]) {
                     op == "share_create_resp" || op == "share_list_resp" ||
                     op == "share_fetch_resp" || op == "share_revoke_resp") {
                     const std::string aid = frame.value("agent_id","");
-                    if (!g_fleet || !g_fleet->send_to(aid, frame)) {
-                        try {
-                            g_send_frame({{"op","task_result"},
-                                          {"agent",aid},
-                                          {"task",frame.value("id","")},
-                                          {"thread_id",
-                                           frame.value("thread_id","")},
-                                          {"body",""},
-                                          {"error","agent not running here"}});
-                        } catch (...) {}
+                    if(op=="task"){
+                        if(!frame.value("id","").starts_with("cli-") || frame.contains("llm")) return;
+                        auto reply=g_tasks->begin(frame);
+                        if(!reply.is_null()){g_send_frame(reply);return;}
+                    }
+                    if (!g_fleet->send_to(aid, frame) && op=="task") {
+                        json reply={{"op","task_result"},{"agent",aid},{"task",frame.value("id","")},
+                            {"thread_id",frame.value("thread_id","")},{"body",""},
+                            {"error","Agent is unavailable or configuration changed."},{"error_code","runtime_unavailable"}};
+                        if(g_tasks->record(reply))g_send_frame(reply);
                     }
                     return;
                 }
@@ -893,10 +952,10 @@ int main(int argc, char* argv[]) {
                     op == "agent_cleanup" || op == "agent_migrate_abort" ||
                     op == "agent_migrate_teardown") {
                     const json mj = frame;   // copy: detached thread
-                    std::thread([mj] {
+                    auto migrate = [mj] {
                         hwmigration::Ctx ctx;
                         ctx.ws = worker_workspace();
-                        ctx.staging_root = ctx.ws / "migrations";
+                        ctx.staging_root = fs::path(hwrunner::worker_dir()) / "migrations";
                         ctx.send = [](const json& f) {
                             try { g_send_frame(f); } catch (...) {}
                         };
@@ -904,25 +963,19 @@ int main(int argc, char* argv[]) {
                             if (!g_fleet) return false;
                             const auto st = g_fleet->statuses();
                             const std::string s = st.value(id, "");
-                            return s == "up" || s == "starting";
+                            return !s.empty() && s != "down";
                         };
                         ctx.hooks.stop_agent = [](const std::string& id) {
                             if (g_fleet) g_fleet->stop(id);
-                        };
-                        ctx.hooks.spawn_agent = [](const hwfleet::AgentSpec& sp) {
-                            if (g_fleet) g_fleet->spawn(sp);
-                        };
-                        ctx.hooks.remove_agent = [](const std::string& id) {
-                            if (g_fleet) g_fleet->remove(id);
-                        };
-                        ctx.hooks.host_user_of = [](const std::string& id) {
-                            return g_fleet ? g_fleet->host_user_of(id) : "";
                         };
                         ctx.hooks.workspace_root_of = [](const std::string& id) {
                             return g_fleet ? g_fleet->workspace_root(id) : "";
                         };
                         hwmigration::run_op(mj, ctx);
-                    }).detach();
+                    };
+                    // Reassemble chunks in receive order before the final acknowledgement.
+                    if(op=="agent_data_chunk")migrate();
+                    else std::thread(std::move(migrate)).detach();
                     return;
                 }
 
@@ -1559,7 +1612,7 @@ int main(int argc, char* argv[]) {
                                [&] { return welcomed.load() || dead.load(); });
                 r = welcome_j;
             }
-            if (!welcomed.load() || r.value("op","") != "welcome") {
+            if (!welcomed.load() || r.value("op","") != "welcome" || r.value("proto",0)!=hivemind::cli::kProtocol) {
                 std::cerr << "worker: rejected: "
                           << r.value("error", "no welcome") << "\n";
                 try { ws.close(); } catch (...) {}
@@ -1574,7 +1627,11 @@ int main(int argc, char* argv[]) {
             // heartbeat sender; the pump thread drives reconnect via dead
             std::thread hb([&] {
                 while (!g_stop && !dead) {
-                    std::this_thread::sleep_for(std::chrono::seconds(15));
+                    {
+                        std::unique_lock lk(hs_m);
+                        hs_cv.wait_for(lk, std::chrono::seconds(15),
+                                       [&]{ return g_stop || dead.load(); });
+                    }
                     if (g_stop || dead) break;
                     try {
                         auto up = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1617,7 +1674,11 @@ int main(int argc, char* argv[]) {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
-            std::this_thread::sleep_for(std::chrono::seconds(5));
+            hs_cv.notify_all();
+            if (!pump_done.load()) {
+                std::unique_lock lk(hs_m);
+                hs_cv.wait_for(lk, std::chrono::seconds(5), [&]{ return pump_done.load(); });
+            }
             if (!pump_done.load()) {
                 std::cerr << "worker: pump wedged after dead flag — "
                              "detaching and reconnecting\n";

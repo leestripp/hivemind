@@ -11,7 +11,7 @@
 // worker-owned shared workspace (<ws>/migrations/<job_id>/): host-agent
 // homes are hivex-owned, so staging is never placed inside them.
 //
-// Every op is idempotent per job_id (archives are reused, chunk seq 0
+// Every op is idempotent per job_id (notes are staged by job ID, chunk seq 0
 // truncates), so the hub's sweep thread may re-drive any state after a
 // restart. Boot prunes the whole staging dir.
 // =============================================================================
@@ -37,12 +37,6 @@ struct Hooks {
     std::function<bool(const std::string&)> is_running;
     /// Graceful stop of the brain.
     std::function<void(const std::string&)> stop_agent;
-    /// Spawn (container or host — spec.host_agent decides).
-    std::function<void(const hwfleet::AgentSpec&)> spawn_agent;
-    /// Roster-delete teardown (stops brain, destroys container + state).
-    std::function<void(const std::string&)> remove_agent;
-    /// hivex-<name> user if this agent runs host-side here, else "".
-    std::function<std::string(const std::string&)> host_user_of;
     /// Real workspace root for HOST agents ("" = container/unknown —
     /// caller falls back to the shared staging workspace).
     std::function<std::string(const std::string&)> workspace_root_of;

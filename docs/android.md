@@ -1,10 +1,28 @@
 # hive-android — voice-first Android client
 
-Voice-first Android client for the hub: pick an agent, talk, hear the
-answer, with roster, voice, text-chat/media, User Inbox, voice-picker,
-and settings surfaces. It talks ONLY to hive-server over HTTPS (Bearer
-key), the same REST surface as hive-client (`docs/api.md`). Source lives
-top-level in `hive-android/`.
+The [Android app](../hive-android/README.md) uses the [hub API](api.md)
+for roster, voice transcripts, text, activity and media. Speech processing
+runs on the device. CLI accounts and model execution stay on workers.
+
+## Per-agent settings
+
+Tap the gear beside an agent to edit its [CLI profile](cli-agents.md#agent-settings).
+Long-press still opens voice selection. Saving changes only that agent’s CLI
+preferences. Both voice and text show a usage strip. Tap it for details.
+One-time approvals appear on the roster and in the selected conversation.
+
+## Send, Steer and Stop
+
+The voice page and text overlay share the selected agent's DM. **Send**
+queues a message. During a steerable turn, type guidance and tap **Steer**
+in text chat, or select **Steer** on the voice page to record a take for
+that task. Submit the take with the main button. The server records
+accepted guidance on the same thread. Stale guidance is rejected. If a
+request times out, check the conversation before trying again.
+
+Steer keeps the current work running. The normal interrupt control during
+playback cancels the turn and starts a fresh recording. See the
+[steer contract](api.md#steering).
 
 ## What it does
 
@@ -15,9 +33,9 @@ top-level in `hive-android/`.
   20-name list (bit-for-bit parity with the client's
   `std::hash<string>`), else the user silhouette. PNGs are 192 px
   rasters of `hive-client/data/avatars/` bundled in assets.
-- **Voice session** — a Jarvis-style point-cloud sphere (OpenGL ES 2.0,
-  C++/NDK, `app/src/main/cpp/sphere_renderer.cpp`) that moves with the
-  voice signal, plus two buttons: big round TALK/SEND, small ✕ cancel.
+- **Voice session** — the shared voice halo runs in an OpenGL ES 2.0
+  surface with a C++/NDK adapter. TALK starts recording, SEND queues a new message and ✕
+  cancels. Steer records guidance for a running CLI turn.
   Tap once to talk, tap again to send; while the agent speaks, the big
   button is an interrupt — cut it off and drop straight back to
   recording. ✕ discards the take or cancels the turn
@@ -39,36 +57,27 @@ top-level in `hive-android/`.
   agent therefore starts speaking from its first sentence instead of
   after the full reply. Chunks are cut
   only at safe sentence boundaries (the still-growing tail is never
-  read mid-word); the remainder flushes at turn end. Every outgoing
-  message carries a voice-style prefix (plain flowing prose, no
-  markdown/lists/code, spoken-form numbers; consult via message_agent,
-  report back via message_user), and replies pass a speech sanitizer
-  (`SpeechText.forSpeech`) before TTS.
-- **Visible User Inbox** — the roster's bottom icon-and-label Agents / Inbox bar opens
-  hub thread `"user"`. The latest 300 messages render newest-first with
-  sender avatar/name, local timestamps, bodies, and attachment names.
-  The screen refreshes every 5 seconds and clears the persisted user
-  unread mark. Tapping a message reads it in the sender's configured
-  voice, streamed sentence-by-sentence so playback starts while later
-  sentences synthesize; tapping another switches playback, and ■ stops
-  it. Inbox notes
-  are not auto-narrated during voice sessions (DM narration covers the
-  reply), avoiding duplicate speech while keeping them available on
-  demand.
+  read mid-word). The hub adds voice guidance to the prompt and the app
+  sanitizes replies for speech. Text and voice share the same thread.
+  Use **Send** for a queued turn or **Steer** for guidance on a live one.
 - **Per-agent voices** — long-press an agent card for the voice picker:
   single tap samples a voice ("Hi, I'm PA — this is my voice."), double
   tap selects it for that agent (Prefs `voice_<agentId>`; applied when
   the session's TtsEngine boots). The picker lists Kokoro's 54 preset
   voices once the model is ready, plus system-TTS voices as fallback.
-- **State machine** — IDLE / LISTENING / THINKING / STREAMING. The
-  sphere shows a per-state palette (dim cyan idle, cyan listening,
-  amber fast-spin thinking, green speaking) and rides mic RMS while
-  recording, a synthetic envelope while the agent talks. The voice
-  screen holds `FLAG_KEEP_SCREEN_ON` for the whole session.
+- **Voice animation** — a blue halo rests between turns. Cyan particles
+  drift inward while listening, violet folds mark transcription, amber
+  waves circulate while thinking and mint particles travel outward during
+  playback. The inner ring mirrors about 1.4 seconds of recent mic or
+  playback levels. System TTS uses a synthetic envelope when audio levels
+  are unavailable. The animation targets 20 fps at rest, 30 during
+  transcription or thinking and 60 while listening or speaking. Rendering
+  pauses in text mode and when the activity pauses. The voice screen holds
+  `FLAG_KEEP_SCREEN_ON` for the session.
 
 - **Text chat** — chat icon right of TALK opens the full thread over the
-  sphere (voice session keeps running underneath). Bubbles with headers,
-  history scrollback, BACK or the top-left arrow returns to voice. Agent
+  halo (the voice session stays active underneath). The composer offers Send and Steer alongside message
+  history. BACK or the top-left arrow returns to voice. Agent
   attachments render inline: images center-cropped thumbnails, videos as
   thumbnail + ▶, audio as cards (large ▶ + filename + size). Tap for the
   fullscreen viewers.
@@ -82,21 +91,22 @@ top-level in `hive-android/`.
 
 ## Notification relay
 
-With Android notification access enabled, `NotifyListenerService` relays
-supported SMS/MMS and missed-call notifications to the configured agent's
-DM through `POST /api/notifications`. Ongoing/low-priority/group-summary
-notifications and the app's own notifications are filtered out. Dedupe
-uses the Android notification instance plus a content fingerprint and
-survives service restarts.
+In Settings, turn on **Share notifications silently**, grant Android
+Notification Access and choose a recipient. The agent sees updates from
+other apps in its direct thread via `POST /api/notifications`. This can
+include sensitive content and existing notifications still in the shade.
+Selecting **(not shared)** disables delivery. Ongoing events, group
+summaries, empty notifications and HiveMind itself are excluded.
 
-Delivery is deliberately **at-most-once**: a failed hub POST is dropped
-and is not automatically retried, avoiding repeated announcements. The
-persisted dedupe policy is not an end-to-end exactly-once guarantee.
+The listener never speaks notification text. Agent state announcements
+and voice replies have independent controls. Successful deliveries are
+deduplicated using up to 120 saved fingerprints. A failed delivery may
+retry if Android presents the notification again.
 
 ## Build & install
 
-- Toolchain: JDK 21 (AGP requirement), Android SDK platform 35 + NDK
-  side-by-side; the Gradle wrapper is committed. One-time
+- Toolchain: JDK 17 (verified locally), Android SDK platform 35 and the side-by-side
+  NDK `27.0.12077973` expected by `fetch-deps.sh`; the Gradle wrapper is committed. One-time
   `./fetch-deps.sh` pulls the whisper.cpp/audio.cpp native dependencies,
   on-device STT/TTS models, and Termux's eSpeak-ng build (all large or
   generated files are gitignored). It also builds the tiny local
@@ -104,10 +114,10 @@ persisted dedupe policy is not an end-to-end exactly-once guarantee.
   ABIs.
 - `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`
   (includes native libraries and models for arm64-v8a and x86_64).
-- `adb install -r …`; first launch opens Settings: hub URL (default
-  `https://leestrippai.com`, LAN `http://<ip>:8421` works too) + API
-  key (mint via `/api/keys`; `agent` scope suffices). RECORD_AUDIO is
-  requested on the first TALK.
+- Run `adb install -r app/build/outputs/apk/debug/app-debug.apk` from
+  `hive-android/`. Configure the actual HTTPS hub origin and an agent-scope
+  API key. A remote device cannot reach the hub's default loopback listener
+  directly. Grant microphone permission for voice use.
 
 ## Internals worth knowing
 
@@ -140,7 +150,7 @@ persisted dedupe policy is not an end-to-end exactly-once guarantee.
 - **GL lifecycle** — the native renderer rebuilds on every
   `onSurfaceCreated`: GL objects belong to one context, so a second
   VoiceActivity after BACK would otherwise draw with the first
-  activity's dead handles (the "sphere goes black on agent #2" bug).
+  activity’s dead handles. A preserved EGL context retains its resources across sleep.
 - **DM + turn flow** — mirrors the client: `POST /api/threads` with
   `reuse_dm:true`; the turn loop advances a `lastMessageId` cursor over
   `messages?after=`; the idle watch resumes from the same cursor, so a
@@ -154,7 +164,3 @@ persisted dedupe policy is not an end-to-end exactly-once guarantee.
   `input tap` bypasses it, so automated taps pass while physical taps
   fail — when tap behaviour diverges between adb and fingers, check
   `settings get secure accessibility_enabled` FIRST.
-
-See `hive-android/README.md` for the developer quick reference and
-`docs/hive-worker.md` for the task-frame fields (`roster`, `user_inbox`)
-the voice features build on.

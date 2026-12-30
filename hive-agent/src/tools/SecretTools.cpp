@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdlib>
 #include <map>
+#include <vector>
+#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -14,6 +16,9 @@ namespace hive {
 namespace {
 
 constexpr std::string_view kPrefix = "HIVE_SECRET_";
+
+std::map<std::string, std::string> grants;
+bool isolated = false;
 
 /// One granted secret, reconstructed from the HIVE_SECRET_* environment.
 /// Passwords are never copied out of the environment here — list output
@@ -31,8 +36,13 @@ struct SecretEntry {
 /// Sorted by name (std::map) so list output is stable.
 std::map<std::string, SecretEntry> scan_granted_secrets() {
     std::map<std::string, SecretEntry> out;
-    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
-        const std::string_view line(*e);
+    std::vector<std::string_view> entries;
+    if (isolated) {
+        for (const auto& [key, line] : grants) entries.emplace_back(line);
+    } else {
+        for (char** e = environ; e && *e; ++e) entries.emplace_back(*e);
+    }
+    for (auto line : entries) {
         if (line.substr(0, kPrefix.size()) != kPrefix) continue;
         const auto eq = line.find('=', kPrefix.size());
         const std::string_view var =
@@ -83,6 +93,26 @@ bool field_suffix(const std::string& field, std::string& suffix) {
 }
 
 }  // namespace
+
+void isolate_cli_grants() {
+    if (isolated) return;
+    for (char** e = environ; e && *e; ++e) {
+        const std::string_view entry(*e);
+        const auto pos = entry.find('=');
+        if (!entry.starts_with(kPrefix) || pos == entry.npos) continue;
+        grants.emplace(std::string(entry.substr(0, pos)), entry);
+        // unsetenv alone leaves the initial environment visible in procfs.
+        explicit_bzero(*e + pos + 1, entry.size() - pos - 1);
+    }
+    for (const auto& [key, entry] : grants) unsetenv(key.c_str());
+    isolated = true;
+}
+
+const char* granted_value(const char* key) {
+    if (!isolated) return std::getenv(key);
+    auto it = grants.find(key);
+    return it == grants.end() ? nullptr : it->second.c_str() + it->first.size() + 1;
+}
 
 bool secret_env_name_valid(const std::string& name) {
     if (name.empty() || name.size() > 64 || std::isdigit(name.front()))

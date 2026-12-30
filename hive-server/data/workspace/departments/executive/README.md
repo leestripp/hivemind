@@ -1,10 +1,9 @@
-# Executive (CEO)
+# Executive
 
-Scope: decisions, strategy, board/investor materials, company priorities.
+Record decisions, strategy and company priorities.
 
-Agents here: *(add as roster grows)*
+- Keep `decisions.md` newest first with dates and rationale.
+- Store team-visible briefs here. Keep restricted drafts in an appropriately protected location.
+- Send requested summaries in the original thread.
 
-Conventions:
-- Decision log: `decisions.md` — one entry per decision, newest first,
-  dated, with rationale.
-- Strategy docs as markdown; sensitive drafts stay here until approved.
+[Workspace map](../../index.md)

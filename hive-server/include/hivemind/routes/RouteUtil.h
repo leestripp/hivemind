@@ -39,26 +39,6 @@ inline std::vector<std::string> path_segments(std::string_view path) {
 /// CORS headers when the origin matches ServerConfig's allowlist.
 inline thread_local std::string request_origin;
 
-/// 2026-10-01: normalize a thinking_level request value (models + agents):
-/// case-insensitive none|low|high|max; "default"/"" → "" (provider/model
-/// default). Returns false for anything else. There is no provider
-/// discovery for thinking levels — the plugin silently ignores levels the
-/// model doesn't support.
-// Validates + canonicalizes case. "" (keep), "default" (CLEAR — distinct
-// sentinel, AgentStore maps it to ""), none|low|high|max (set). Callers on
-// a CREATE path (nothing to clear) must map "default" -> "" themselves.
-inline bool normalize_thinking_level(std::string& v) {
-    std::string lo = v;
-    for (auto& c : lo)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (lo.empty()) return true;
-    if (lo == "default") { v = "default"; return true; }
-    if (lo == "none" || lo == "low" || lo == "high" || lo == "max") {
-        v = lo;
-        return true;
-    }
-    return false;
-}
 
 /// Phase 19: structured error notices. main.cpp's first middleware stamps
 /// every request with a short unique id (same-thread handoff, like

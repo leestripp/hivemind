@@ -18,13 +18,6 @@
  * DB file: ~/.local/share/hivemind/threads.db (created on first access).
  * Thread-safety: fresh connection per op (same pattern as GraphStore).
  */
-/// Phase 44: the singleton, non-deletable User Inbox thread. Fixed id so
-/// the hub, worker relay and client all agree without a lookup. Kind
-/// "user", zero agent participants — agents post notifications to the
-/// human here via ChatService::post_user_inbox_message; because it has no
-/// participants, nothing posted can fan in and start an agent turn.
-inline constexpr const char* kUserThreadId = "user";
-
 struct Thread {
     std::string id;
     std::string title;
@@ -92,11 +85,6 @@ public:
     /// find_or_create_pair_thread).
     Thread find_or_create_dm(const std::string& agent_id);
 
-    /// Idempotent: create the User Inbox thread if it does not exist
-    /// (called on hub boot). Returns the thread.
-    Thread ensure_user_thread();
-    static bool is_user_thread(const std::string& id) { return id == kUserThreadId; }
-
     Thread create_thread(const std::string& title,
                          const std::string& kind,
                          const std::vector<std::string>& agent_ids);
@@ -117,18 +105,13 @@ public:
 
     std::optional<Thread> get_thread(const std::string& id);
     std::vector<Thread> list_threads();
-    /// Cascades messages + participants. The User Inbox (kUserThreadId)
-    /// is protected: delete_thread returns false for it.
+    /// Cascades messages and participants.
     bool delete_thread(const std::string& id);
 
-    /// Phase 56: wipe a thread's messages, keep the thread. The User
-    /// Inbox MAY be cleared (unlike delete) — it is the agent->human
-    /// channel and only its history goes. Returns rows removed.
+    /// Clear messages while keeping the thread.
     int clear_messages(const std::string& thread_id);
 
     /// Delete every agent-authored message by this sender across ALL threads.
-    /// Needed when deleting a roster agent: the User Inbox has no participants,
-    /// and group/pair threads retain their other participants and messages.
     /// Returns rows removed; user/system messages are never touched.
     int delete_messages_from_agent(const std::string& sender_id);
 
@@ -163,7 +146,8 @@ public:
                             const std::string& sender_id,
                             const std::string& body,
                             const std::string& attachments_json = "[]",
-                            const std::string& stats_json = "");
+                            const std::string& stats_json = "",
+                            const std::string& dispatch_id = "");
 
     /// Messages in chronological order. If after_id is non-empty, only
     /// messages created after that message (exclusive) are returned.

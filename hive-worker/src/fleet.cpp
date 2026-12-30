@@ -44,7 +44,6 @@ static void set_state(std::mutex& m, std::string& s, const char* v) {
 // strip quotes - the whole rest of the line is the value verbatim, so no
 // quoting here (quoting broke stoul on HIVEMIND_MAX_CONTEXT). Newlines
 // are the only hazard; all values we render are single-line by contract
-// (the system prompt goes via HIVEMIND_SYSTEM_PROMPT_FILE instead).
 static void env_line(std::string& out, const char* key, const std::string& v) {
     if (v.empty()) return;
     out += key;
@@ -54,28 +53,16 @@ static void env_line(std::string& out, const char* key, const std::string& v) {
     out += "\n";
 }
 
-std::string AgentProcess::write_prompt_file() {
-    if (spec_.system_prompt.empty()) return "";
-    const fs::path dir = fs::path(hwrunner::worker_dir())
-                       / "workspace" / ".hivemind" / "prompts";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    const fs::path f = dir / (spec_.id + ".txt");
-    std::ofstream out(f, std::ios::trunc);
-    out << spec_.system_prompt;
-    return "/workspace/.hivemind/prompts/" + spec_.id + ".txt";
-}
-
 std::string AgentProcess::build_env_file() {
     std::string body;
+    env_line(body, "HIVEMIND_CLI", spec_.cli.dump());
     env_line(body, "HIVEMIND_AGENT_ID", spec_.id);
     env_line(body, "HIVEMIND_AGENT_NAME", spec_.name);
-    // Phase 43: no LLM env here — the hub injects provider/model config
-    // (endpoint + key + tuning) into every task frame; the brain upserts
-    // it live. models.json / secrets.json are gone.
-    const std::string prompt_path = write_prompt_file();
-    if (!prompt_path.empty())
-        env_line(body, "HIVEMIND_SYSTEM_PROMPT_FILE", prompt_path);
+    // Carry role instructions in the private runtime env file, never
+    // in the shared workspace where a peer can edit the system prompt.
+    if(!spec_.system_prompt.empty()){
+            env_line(body,"HIVEMIND_ROLE_JSON",json(spec_.system_prompt).dump());
+    }
     // Phase 71: ALWAYS emit (even "[]") — the brain's seed is
     // hub-authoritative for origin='hub' rows, so an empty roster must
     // actively drop previously-seeded hub servers. Agent-local rows
@@ -128,8 +115,6 @@ void AgentProcess::start() {
         state_ = "starting";
     }
     stopping_ = false;
-    // Phase 43: no model resolution here — the hub injects the full
-    // provider/model config into every task frame (llm).
     if (spec_.host_agent) {
         // Phase 72: bare-metal spawn — the worker's OWN opt-in and the
         // provisioned hivex-<name> user are both mandatory, checked here
@@ -210,7 +195,7 @@ void AgentProcess::spawn_exec() {
                                   env_path, &out) != 0 ||
             hwrunner::run_as_user(user, {"/usr/bin/chmod", "600", staged},
                                   "", &out) != 0)
-            throw std::runtime_error("host env staging failed: " + out);
+            throw std::runtime_error("host env staging failed");
         // Boot hook parity with containers (maybe_run_boot_hook): fire
         // <ws>/.hivemind/boot.sh detached as the agent user so agent-owned
         // services come back on respawn. Fds are redirected away so the
@@ -262,39 +247,12 @@ void AgentProcess::spawn_exec() {
         ::close(to_child[1]); ::close(from_child[0]);
         throw std::runtime_error("fork failed");
     }
-    std::vector<std::string> flush;
     {
         std::lock_guard<std::mutex> lk(m_);
         pid_ = pid;
         stdin_fd_ = to_child[1];
-        flush.swap(pending_);
+        ready_ = nullptr;
     }
-    for (size_t fi = 0; fi < flush.size(); ++fi) {
-        std::string l = flush[fi] + "\n";
-        const char* q = l.data(); size_t left = l.size();
-        bool ok = true;
-        while (left > 0) {
-            ssize_t n = ::write(to_child[1], q, left);
-            if (n <= 0) { ok = false; break; }
-            q += n; left -= (size_t)n;
-        }
-        if (!ok) {
-            // Pipe died mid-flush: requeue this and all remaining frames
-            // (front, order preserved) for the NEXT respawn — the dead
-            // child took any partial line with it.
-            std::lock_guard<std::mutex> lk(m_);
-            pending_.insert(pending_.begin(), flush.begin() + (ptrdiff_t)fi,
-                            flush.end());
-            std::cerr << "fleet: pipe died mid-flush for " << spec_.id
-                      << " — requeued " << (flush.size() - fi)
-                      << " frame(s)\n";
-            break;
-        }
-        note_frame_delivered(flush[fi]);
-    }
-    if (!flush.empty())
-        std::cerr << "fleet: flushed " << flush.size()
-                  << " queued frame(s) to " << spec_.id << "\n";
     // Caller guarantees any previous reader_ is joined (start: fresh;
     // monitor_loop: joins before respawn).
     reader_ = std::thread(&AgentProcess::reader_loop, this, from_child[0]);
@@ -319,8 +277,25 @@ void AgentProcess::reader_loop(int fd) {
             catch (...) { continue; }
             const std::string kind = ev.value("ev", "");
             if (kind == "ready") {
+                if (ev.value("protocol",0)!=2 || !ev.contains("capabilities") ||
+                    !ev.at("capabilities").is_object() ||
+                    ev.at("capabilities").value("profile",json::object()) != spec_.cli) {
+                    if(on_event_) on_event_(spec_.id, {{"ev","error"},{"code","protocol_mismatch"}});
+                    continue;
+                }
+                {
+                    std::lock_guard lk(m_);
+                    ready_=ev;
+                }
                 set_state(m_, state_, "ready");
                 restart_backoff_s_ = 1;    // healthy spawn resets backoff
+            } else if (kind == "usage") {
+                // Reconcile replays ready_ after a hub reconnect.
+                std::lock_guard lk(m_);
+                if (!ready_.is_object() || !ev.contains("usage") || !ev.at("usage").is_object() ||
+                    unanswered_.empty() || unanswered_.front().first != ev.value("task", ""))
+                    continue;
+                ready_["capabilities"]["usage"] = ev.at("usage");
             } else if (kind == "delta") {
                 set_state(m_, state_, "acting");
             } else if (kind == "message") {
@@ -428,46 +403,38 @@ void AgentProcess::monitor_loop() {
     }
 }
 
-void AgentProcess::send(const json& op) {
+void AgentProcess::report_ready(){
+    json ready;
+    { std::lock_guard lk(m_); if(stdin_fd_>=0) ready=ready_; }
+    if(ready.is_object() && on_event_) on_event_(spec_.id,ready);
+}
+
+bool AgentProcess::send(const json& op) {
     const std::string line = op.dump() + "\n";
     std::lock_guard<std::mutex> lk(m_);
-    if (stdin_fd_ < 0) {
-        pending_.push_back(op.dump());
-        std::cerr << "fleet: stdin not ready for " << spec_.id
-                  << " — queued (" << pending_.size() << " pending)\n";
-        return;
-    }
+    const bool task = op.value("op","")=="task";
+    if (task && (op.value("cli",json::object())!=spec_.cli ||
+                 !op.value("id","").starts_with("cli-"))) return false;
+    if (task &&
+        (!ready_.is_object() || op.contains("llm") || !unanswered_.empty())) return false;
+    if (stdin_fd_ < 0) return false;
     const char* p = line.data();
     size_t left = line.size();
     while (left > 0) {
         ssize_t n = ::write(stdin_fd_, p, left);
-        if (n <= 0) {
-            // EPIPE: child gone. Requeue for the respawn flush instead of
-            // dropping — a lost task wedges the hub-side turn until the
-            // watchdog, and a lost cancel strands a running turn.
-            pending_.push_back(op.dump());
-            std::cerr << "fleet: stdin write failed for " << spec_.id
-                      << " — queued (" << pending_.size() << " pending)\n";
-            return;
-        }
+        if (n <= 0) return false;
         p += n; left -= (size_t)n;
     }
     if (op.value("op", "") == "task")
         unanswered_.emplace_back(op.value("id", ""),
                                  op.value("thread_id", ""));
+    return true;
 }
 
 void AgentProcess::kill_child() {
     std::lock_guard<std::mutex> lk(m_);
     if (pid_ > 0) ::kill(pid_, SIGKILL);
     if (stdin_fd_ >= 0) { ::close(stdin_fd_); stdin_fd_ = -1; }
-}
-
-void AgentProcess::note_frame_delivered(const std::string& frame) {
-    json op = json::parse(frame, nullptr, false);
-    if (op.is_discarded() || op.value("op", "") != "task") return;
-    std::lock_guard<std::mutex> lk(m_);
-    unanswered_.emplace_back(op.value("id", ""), op.value("thread_id", ""));
 }
 
 void AgentProcess::fail_unanswered(const std::string& why, int exit_status) {
@@ -493,26 +460,6 @@ void AgentProcess::fail_unanswered(const std::string& why, int exit_status) {
     }
 }
 
-void AgentProcess::fail_pending_tasks(const std::string& why) {
-    std::vector<std::string> pend;
-    {
-        std::lock_guard<std::mutex> lk(m_);
-        pend.swap(pending_);
-    }
-    if (!on_event_) return;
-    for (const auto& pf : pend) {
-        json op = json::parse(pf, nullptr, false);
-        if (op.is_discarded() || op.value("op", "") != "task") continue;
-        std::cerr << "fleet: " << spec_.id << " stopped with queued task "
-                  << op.value("id", "") << " — failing it hub-side\n";
-        on_event_(spec_.id, {{"ev", "message"},
-                             {"task", op.value("id", "")},
-                             {"thread_id", op.value("thread_id", "")},
-                             {"body", ""},
-                             {"error", why}});
-    }
-}
-
 void AgentProcess::stop() {
     if (stopping_.exchange(true)) {
         // already stopping: just make sure threads are joined
@@ -531,11 +478,6 @@ void AgentProcess::stop() {
     kill_child();
     if (monitor_.joinable()) monitor_.join();
     if (reader_.joinable()) reader_.join();   // EOFs once the child dies
-    // monitor_loop already failed delivered-but-unanswered tasks; frames
-    // still QUEUED (never delivered) would otherwise die silently with
-    // this object and wedge their hub-side turns the same way.
-    fail_pending_tasks("agent stopped before the task could be delivered "
-                       "— resend to retry");
     set_state(m_, state_, "down");
     const fs::path envf = fs::path(hwrunner::worker_dir()) / "env"
                         / (spec_.id + ".env");
@@ -549,8 +491,10 @@ void AgentProcess::stop() {
 void Fleet::spawn(const AgentSpec& spec) {
     std::lock_guard<std::mutex> lk(m_);
     auto it = agents_.find(spec.id);
-    if (it != agents_.end() && it->second->spec() == spec)
-        return;   // unchanged re-spawn (hub restart reconcile replays
+    if (it != agents_.end() && it->second->spec() == spec) {
+        it->second->report_ready();
+        return;
+    }   // unchanged re-spawn (hub restart reconcile replays
                   // every spawn) — keep the live brain untouched.
     // New agent, or a CHANGED spec for a running one (fresh secret
     // grants, model, prompt…): env loads at exec, so the brain must be
@@ -603,8 +547,7 @@ bool Fleet::send_to(const std::string& agent_id, const json& op) {
     std::lock_guard<std::mutex> lk(m_);
     auto it = agents_.find(agent_id);
     if (it == agents_.end()) return false;
-    it->second->send(op);
-    return true;
+    return it->second->send(op);
 }
 
 

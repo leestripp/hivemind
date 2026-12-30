@@ -46,13 +46,6 @@
         <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5M12 14.5v2.5"/>
       </svg>
     </button>
-    <button class="ab-item" data-page="models" title="Models">
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
-        <rect x="5" y="5" width="14" height="14" rx="2"/>
-        <rect x="9.5" y="9.5" width="5" height="5" rx="1"/>
-        <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke-linecap="round"/>
-      </svg>
-    </button>
     <button class="ab-item" data-page="workers" title="Workers">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
         <rect x="2.5" y="4" width="19" height="12" rx="2"/>
@@ -147,7 +140,6 @@
           </form>
         </details>
       </section>
-      <section class="settings-section"><h3>Models (hive-agent SettingsStore)</h3><div id="set-models" class="kv"></div></section>
       <section class="settings-section"><h3>Agent runtime</h3><div id="set-agent" class="kv"></div></section>
       <section class="settings-section"><h3>Storage</h3><div id="set-storage" class="kv"></div></section>
       <section class="settings-section"><h3>Chat history</h3>
@@ -203,35 +195,6 @@
         <thead><tr><th>Name</th><th>Created</th><th>Granted to</th><th></th></tr></thead>
         <tbody id="secrets-tbody"></tbody>
       </table>
-    </div>
-  </div>
-
-  <div id="page-models" class="page hidden">
-    <div class="page-body page-wide">
-      <div class="page-head">
-        <div>
-          <h2>Providers &amp; Models</h2>
-          <p class="muted">
-            ONE hub-owned registry. A <strong>provider</strong> is an API
-            endpoint + key that serves models; models belong to a provider.
-            The hub injects the resolved config into every task — any model
-            can run on any machine. Agents with no model set use the
-            <strong>default model</strong>.
-          </p>
-        </div>
-      </div>
-
-      <div class="section-head">
-        <h3>Providers</h3>
-        <button id="provider-add" class="btn">+ Add Provider</button>
-      </div>
-      <table class="kv-table">
-        <thead><tr><th>Name</th><th>Host</th><th>Chat endpoint</th><th>API key</th><th></th></tr></thead>
-        <tbody id="providers-tbody"><tr><td colspan="5" class="muted">loading…</td></tr></tbody>
-      </table>
-
-      <div class="section-head" style="margin-top:24px"><h3>Models</h3></div>
-      <div id="models-workers"><p class="muted">loading...</p></div>
     </div>
   </div>
 
@@ -318,43 +281,6 @@
         </div>
       </div>
       <div id="skills-registry" class="agents-grid"><p class="muted">loading…</p></div>
-    </div>
-  </div>
-
-  <div id="model-edit-modal" class="modal-overlay hidden">
-    <div class="modal-panel">
-      <div class="modal-head"><h3 id="model-modal-title">Add model</h3><button class="icon-btn" data-close title="Close">✕</button></div>
-      <div class="modal-body">
-        <label>Name <input id="model-name" placeholder="k3" autocomplete="off"></label>
-        <label>Provider <input id="model-provider" disabled autocomplete="off"></label>
-        <label>Model ID <input id="model-modelid" placeholder="kimi-k3-0905-preview — the id sent to the API (defaults to name)" autocomplete="off"></label>
-        <label>Max context <input id="model-context" type="number" min="0" placeholder="262144"></label>
-        <label>Temperature <input id="model-temp" type="number" step="0.1" placeholder="0.6"></label>
-        <label>Thinking level
-          <select id="model-thinking">
-            <option value="">Default (provider)</option>
-            <option value="none">None</option>
-            <option value="low">Low</option>
-            <option value="high">High</option>
-            <option value="max">Max</option>
-          </select></label>
-        <p class="muted">Stored in the hub registry — injected into tasks at dispatch, live for running agents. Thinking level is a per-model editor setting: no provider API advertises which levels a model supports, and unsupported levels are silently ignored.</p>
-        <div class="modal-actions"><button type="button" data-close>Cancel</button><button type="button" id="model-edit-save">Save</button></div>
-      </div>
-    </div>
-  </div>
-
-  <div id="provider-modal" class="modal-overlay hidden">
-    <div class="modal-panel">
-      <div class="modal-head"><h3 id="provider-modal-title">Add provider</h3><button class="icon-btn" data-close title="Close">✕</button></div>
-      <div class="modal-body">
-        <label>Name <input id="provider-name" placeholder="KimiCode" autocomplete="off"></label>
-        <label>Host <input id="provider-host" placeholder="https://api.kimi.com/coding" autocomplete="off"></label>
-        <label>Chat endpoint <input id="provider-endpoint" placeholder="/v1/chat/completions — path appended to host" autocomplete="off"></label>
-        <label>API key <input id="provider-key" type="password" placeholder="sk-…  (leave blank on edit to keep the current key)" autocomplete="off"></label>
-        <p class="muted">The key is stored in the hub registry (llm.db) and injected into task frames at dispatch — never returned by any API.</p>
-        <div class="modal-actions"><button type="button" data-close>Cancel</button><button type="button" id="provider-save">Save</button></div>
-      </div>
     </div>
   </div>
 
@@ -562,7 +488,7 @@
 </div>
 
 
-<script type="module" src="js/main.js?v=20261027a"></script>
+<script type="module" src="js/main.js?v=20261230c"></script>
   <div id="task-modal" class="modal-overlay hidden">
     <div class="modal-panel">
       <div class="modal-head"><h3>Add Task</h3><button class="icon-btn" data-close title="Close">✕</button></div>

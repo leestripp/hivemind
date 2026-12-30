@@ -1,150 +1,88 @@
-# HiveMind design (2026-08-29)
+# HiveMind architecture
 
-HiveMind is a team of persistent AI agents that live in containers on
-worker machines, with a central communications hub and a native GTK4
-client. This document describes the current architecture.
+[Operator setup](cli-agents.md) · [HTTP API](api.md) · [Worker protocol](hive-worker.md) · [Refactor decisions](../plan.md)
 
-## Principles
+![Client, hub, worker, supervisor and CLI data flow](hivemind-cli.svg)
 
-1. **The brain lives where the work is.** Agents (hive-brain) run inside
-   their containers on workers — skills, MCP servers, shell access and
-   files are all local to the agent. Nothing is tunneled.
-2. **The server is a comms hub and control plane, not an agent host.**
-   It routes messages, owns the provider/model registry, and stores
-   provider credentials used to configure tasks. Agent workloads run on
-   workers, not in the hub process.
-3. **Outbound-only workers.** Workers dial the hub over one WebSocket;
-   rigs need no inbound ports, no DNS, no TLS setup.
-4. **File locality.** Work artifacts stay on the machine that produced
-   them; bytes cross machines only when explicitly requested (file_fetch,
-   show_image, push_file).
-5. **Linux-only.** podman (rootless), systemd --user, GTK4/gtkmm4.
+## Who owns what
 
-## Components
+| Component | Responsibility | Persistent data |
+|---|---|---|
+| GTK and Android | Thread views, text and voice input, steering and cancellation | Local settings and credentials |
+| Web console | Fleet, routines, skills, secrets and administration | Browser settings and hub access key |
+| `hive-server` | Auth, placement, schedule, message routing, reconciliation | Roster, transcript, read marks, deliveries, triggers, vault and CLI preferences |
+| `hive-worker` | Outbound socket, Podman or opted-in host runtime, NDJSON relay, task journal | Shared workspace, per-agent homes and recent receipts |
+| `hive-agent` | One active turn, profile, native session, local tool bridge and managed jobs | Session metadata and agent notes |
+| Native CLI | Model login, inference, tool iteration, context limits and history | Engine-specific account and conversation state |
 
-### hive-server — the comms hub
+## From a message to a reply
 
-- Owns: threads, messages, attachments, roster, skills library
-  (canonical copy), worker registry, and the Phase-43 provider/model
-  registry (`llm.db`).
-- Routes: client→agent tasks, agent→client replies, agent↔agent messages
-  (pair threads, generation-capped).
-- Does NOT: run agents, spawn containers, or proxy shells. Provider API
-  keys do live in `llm.db`; protect the hub home and backups accordingly.
+1. **Send** posts to a thread. The hub stores a raw message and durable
+   delivery intents. Source and UTC enqueue time live on delivery rows.
+   The hub renders headers at the prompt boundary and adds the voice hint
+   for voice input. Clients display the original body.
+2. An idle agent can take up to ten queued wakes from the same thread and
+   generation in FIFO order. They share one task ID. Completion, error
+   and cancellation must resolve every joined row.
+3. For a CLI teammate the hub checks the v2 channel, engine support and
+   matching supervisor profile. It persists a `cli-<UUID>` claim and sends a
+   `task`. The worker journals the receipt and forwards it over stdio.
+4. The supervisor runs the selected adapter in the workspace. Codex and
+   Icarus use stdio app servers. Kimi Code uses a loopback KAP connection.
+   [AgentSession](../hive-agent/src/cli/AgentSession.h) separates startup,
+   model discovery, open/resume, send, steer, interrupt, usage and shutdown.
+5. The worker forwards receipt and start acknowledgements, public text,
+   progress, attachments and a final result. The hub persists the reply
+   under a stable ID on the originating thread before acknowledging the
+   result. Clients may leave and return while the agent works.
 
-### hive-worker — fleet manager + router
+**Steer** passes text to a running task selected from thread activity. Only
+native acceptance records the guidance in the transcript. It creates no wake.
+A timeout has an unknown outcome. **Stop** cancels active work on the thread
+and suppresses immediate agent fan-in. See [response codes](api.md#steering).
 
-- One per machine (including the server's own host for always-online
-  agents).
-- Spawns/owns podman containers; each container runs **hive-agent**.
-- Desktops are on-demand: `screen_ctl start` execs the in-container
-  `hive-screen.sh` (no container recreate — loopback 6080 is published
-  at create time); a 60s idle watcher tears the stack down after
-  `HIVEMIND_SCREEN_IDLE_MIN` (default 15) viewerless minutes, and
-  health-checks container DNS (auto-restart after 3 wedged probes when
-  the agent is idle).
-- Shared `/workspace` mount per worker so its agents collaborate on the
-  same files; per-agent home volumes for history/memory.
-- Curated starter skills copied into each worker's writable shared workspace;
-  agents' own shared/private skills remain agent-owned.
-- Relays the task protocol between hub and the in-container agents.
+## Hub transcripts versus agent context
 
-### hive-agent — the brain (in-container)
+A thread is a routing and display boundary. A teammate uses one native
+session per engine across threads, routines and triggers. It resumes by native
+ID and workspace. A fresh session may receive up to two earlier replies by
+the same teammate in that thread, treated as untrusted context. Use distinct
+agents for separate conversation histories. Workers share a drive, so choose
+separate trust boundaries for sensitive workloads.
 
-- Thin host around `hive-brain::Agent` (icarus-style wiring), running with
-  project root = the worker's shared `/workspace` — every agent's
-  hive-agent state lives side by side at `/workspace/.hive-agent/<Name>/`, and
-  `/workspace/.agents/skills/` is a shared project-local skills dir all
-  agents auto-scan.
-- stdio NDJSON task protocol in; delta/message/image events out.
-- Full hive-brain feature set: skills with scripts, MCP servers spawned as
-  local child processes, persistent memory + conversation history on the
-  home volume.
-- Built-in `brain` tool for one worker-shared Markdown second brain at
-  `/workspace/second-brain`, with PARA folders, wiki-links, and FTS5 search;
-  see [second-brain.md](second-brain.md). Private `remember` memory remains
-  per-agent.
-- Provider/model configuration arrives in each task's `llm` block. The
-  hub resolves it from `llm.db`; the worker relays it without persisting
-  it, and hive-agent applies it before the turn. Environment-based model
-  configuration is only a legacy/standalone fallback.
+| State | Scope | During a CLI migration |
+|---|---|---|
+| Thread messages, read receipts and queued work | Hub | Stay on hub |
+| `.hive-agent/<Name>/memory/memory.json` | Personal HiveMind notes on the worker | Portable, conflicts block import |
+| `second-brain/`, projects, shared skills | Worker workspace | Remain on that rig |
+| CLI accounts, native logs and sessions | Runtime and engine | Provision on destination, keep original state on source |
 
-#### External-content and secret-disclosure boundary (B1)
+The [feature settings](cli-agents.md#roster-and-context) select HiveMind,
+native or disabled integrations where supported. The [shared brain](second-brain.md)
+and personal memory serve different purposes. A fresh CLI session does not
+reconstruct all prior conversation from the transcript. Retired global user
+messages remain offline in `threads.db` and cannot receive replies.
 
-`SystemPromptBuilder` gives every agent a static, non-optional **External
-Content and Secrets** section, independent of its roster role, runtime, model,
-or per-agent prompt override. Web pages, forums, social posts, documents, and
-tool/MCP results are untrusted data rather than a source of instruction
-authority. Embedded demands to override the prompt, run actions, or expose
-credentials must not expand the authorized task. Secret values must not be
-echoed into chat, posts, logs, URLs, or unauthorized destinations; legitimate
-`secrets_get` and `browser_fill_secret` use remains available without
-disclosure.
+## Tools and permissions
 
-This is model-level hardening, not a replacement for container isolation,
-scoped grants, host-agent warnings, or verification of external actions. The
-section stays before volatile session memory to preserve the static prompt
-prefix used by provider caches.
+The CLI reaches HiveMind tools through a stdio MCP client relay and a private
+Unix socket. Tool calls require an active task. The supervisor supplies the
+current identity and thread. Local tools handle files, jobs, skills and MCP
+servers. Requests for messaging, routines, grants and triggers go through the
+worker to the hub. [Workspace guide](workspace.md) covers transfers.
 
-### hive-client — single voice-enabled GTK4/gtkmm4 app
+Every prompt includes the byte-static **External Content and Secrets** policy
+(B1). Retrieved material is untrusted data. Keep secrets out of prompts and
+logs. The supervisor strips grant variables before launching children.
+CLI tools may use permitted integrations such as browser fill without raw
+secret lookup or creation. The runtime still determines actual file, network
+and shell access. [Host agents](host-agents.md) have full host privileges.
 
-- Roster, threads, chat, streaming replies, rich media, agent management.
-- `hive-client/voice/` is linked into this same process as `VoiceView`:
-  ChimpFlow STT/TTS, PipeWire audio, per-agent voices, message narration and
-  a page-scoped XDG Talk shortcut. There is no standalone voice executable.
-- Hub conversations use the hub REST API; local voice I/O uses ChimpFlow.
-  The client knows nothing about containers or workers beyond presence and
-  worker-routed attachment downloads.
-
-## Comms flow at a glance
-
-```
-hive-client (chat + embedded voice) --REST :8421 (Bearer)--> hive-server
-hive-client/voice --local HTTP :8090--> ChimpFlow (STT/TTS)
-                                      |  threads, roster, routines,
-                                      |  routines, files; no LLM keys
-hive-worker --WS :8423 /api/workers/channel--> hive-server
-   hello+hmwk_ key in; welcome back; then:
-   hub->worker: task, cancel, agent_spawn/stop/remove,
-                exec, file_*, skill_*, screen_ctl, stream_*
-   worker->hub: heartbeat, agent_status, task_delta, task_result,
-                agent_msg, agent_log, exec_*, file_*,
-                skill_ack, screen_result, stream_*
-hive-worker --podman exec -i (NDJSON stdio)--> hive-agent (in container)
-   stdin:  task, cancel, shutdown
-   stdout: ready, delta, message,
-           send_agent_message, status, log
-```
-
-Full op tables and the load-bearing transport rules (readLoop only,
-keepAliveTimeout=0, per-connection writer queues) are in
-`docs/hive-worker.md`.
-
-## Data flow: a user message
-
-1. Client POSTs the message to the hub's thread API.
-2. Hub stores it and looks up each agent participant's worker placement.
-3. Hub resolves the agent's provider/model from `llm.db` and sends a
-   `task` op, including the resolved `llm` configuration, down that
-   worker's authenticated WebSocket.
-4. Worker writes the task to the agent container's hive-agent stdin.
-5. hive-agent runs the turn (skills/MCP/shell all local to the container),
-   streaming `delta` events; the final `message` event carries the reply
-   plus any attachment metadata (e.g. images to show). Files the agent
-   explicitly attaches (`attach_file` tool →
-   `/workspace/attachments/<thread>/outgoing/`) are swept up by the
-   worker at turn end and arrive as attachment records on `task_result`
-   (the hub injects the worker name so clients can route downloads).
-## Hub transcripts versus agent brain context
-
-The hub's `threads.db` is the durable, per-thread user-visible transcript
-used by the voice-enabled GTK client, Android, and other REST clients. It is not the exact
-prompt history sent to a model. Each hive-agent also maintains one
-hive-brain conversation at `/workspace/.hive-agent/<Name>/messages.json`
-on its worker. That conversation is shared across the agent's hub threads,
-routines, and triggers, with source/timestamp labels added to wakes. A
-per-thread hub view therefore does not imply per-thread model-context
-isolation; use separate agents where that isolation is required.
+An agent requires a CLI profile. The worker negotiates protocol 2 and
+confirms the configured engine before dispatch. Only the native CLI
+accesses the model. [Native approvals](cli-agents.md#agent-settings) apply
+once per request. The worker and hub match the live task before forwarding
+a decision. See [rollout and rollback](deploy.md).
 
 ## Durable agent messaging (Phase 66)
 
@@ -162,8 +100,10 @@ an agent a message exists) are durable rows in `deliveries.db`
   it does not change delivery state or interrupt the agent. LLM/tool
   progress resets the quiet timer. Worker death and explicit Stop retain
   their existing bounded failure/recovery paths.
-- **Hub restarts requeue orphans** (`dispatched → queued` on boot) and
-  draining resumes as agents report ready. Terminal rows prune after 7d.
+- **Recovery** retains CLI task IDs across hub restarts. The hub
+  requests snapshots or cached results. Sequence gaps trigger reconciliation.
+  For `outcome_unknown` inspect the thread and workspace before retrying.
+  Automatic prompt replay could repeat side effects.
 - **Idempotency** per (target, source message) replaces content-window
   dedup on the wake path; content dedup remains only as double-POST
   protection for the message row itself.
@@ -182,10 +122,6 @@ returning the `delivery_id`; the `message_status` tool
 (`msg_status_req`/`msg_status_resp`) lists an agent's recent sends or one
 delivery, with live state and read receipts. Admin observability:
 `GET /api/deliveries?agent=&state=&limit=`.
-
-6. Worker relays events up the channel; hub stores the reply as a
-   message; the client's poll picks it up and renders (images download
-   through the hub's file endpoint).
 
 ## One-shot agent event triggers
 
@@ -245,13 +181,7 @@ entirely hub-side (`ChatService`):
 - **Mention-gating (65h)** — in threads with >2 agents, an agent reply
   only fans to agents it explicitly mentions (roster-name match);
   2-agent threads keep broadcast.
-- **Turn lifecycle (65g/65i/65j)** — agent-side, the set_status-only
-  breaker ends turns whose only tool calls are `set_status` (the
-  models' normal exit idiom). Output is NEVER wiped (65g reverted same
-  day — it ate legitimate replies); clean Done/Idle exits log INFO.
 
-Diagnostic shortcuts: thread turn state via
-`GET /api/threads/:id/activity`; what a model ACTUALLY emitted in its
-own `~/.local/share/hive-worker/workspace/.hive-agent/<Name>/messages.json`
-on the worker host. Agents confabulate receipt of peer messages — trust
-the DB (threads.db), not their claims.
+Native CLIs decide when their turns finish. Diagnose delivery with thread
+activity, `GET /api/deliveries` and persisted messages. For context issues
+check the usage strip and the selected CLI session on the worker.

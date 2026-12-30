@@ -180,6 +180,7 @@ ThreadActivity ApiClient::activity(const std::string& thread_id) {
         // cancelling turn means "dying" (Android comment, verbatim).
         if (t.value("cancelling", false) && !t.value("done", false))
             act.cancelling = true;
+        if (t.value("can_steer", false)) act.steer_task = jstr(t, "task_id");
         const std::string e = jstr(t, "error");
         if (!e.empty()) {
             act.error = e;
@@ -201,11 +202,12 @@ bool ApiClient::agentBusy(const std::string& agent_id) {
 
 std::string ApiClient::postMessage(const std::string& thread_id,
                                    const std::string& body,
-                                   const std::string& source) {
+                                   const std::string& source, const std::string& steer_task) {
     nlohmann::json b = {{"body", body}, {"source", source}};
+    if (!steer_task.empty()) b["task_id"] = steer_task;
     try {
         return hivemind::validated_message_id(request(
-            "POST", "/api/threads/" + thread_id + "/messages", &b, false));
+            "POST", "/api/threads/" + thread_id + (steer_task.empty() ? "/messages" : "/steer"), &b, false));
     } catch (const std::exception& e) {
         throw ApiException(500, std::string{"message was not acknowledged: "} +
                                 e.what());

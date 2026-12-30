@@ -12,7 +12,9 @@ The voice-page lifecycle and callback guard are in
 ## Current behavior and safety boundary
 
 - **Super+Alt+Backspace** toggles the same Talk/Send action as the voice page's
-  button.
+  button. Selecting **Steer** is a separate on-screen action. Once a
+  guidance recording has started, finishing it retains its original task
+  ID. See [desktop voice](../hive-client/voice/README.md).
 - The binding exists only while an embedded voice page is open. Back, thread
   navigation, and window close unsubscribe and close the portal session.
 - GNOME Shell delivers an XDG portal `Activated` D-Bus signal; it does **not**

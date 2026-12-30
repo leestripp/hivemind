@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1460" width="1600" height="1460" role="img" aria-labelledby="title desc" font-family="Arial, Liberation Sans, Helvetica, sans-serif">
+<title id="title">HiveMind — CLI agent architecture</title>
+<desc id="desc">Desktop and Android send messages and live guidance. The web dashboard manages agents. The hub queues work for a worker over the worker's outbound WebSocket. The worker sends a task to hive-agent using NDJSON. The supervisor launches one Codex, Icarus or Kimi Code server in the agent workspace. That CLI calls the model and streams replies back along the same path. The CLI may call a HiveMind tool through a local MCP relay and private Unix socket. The hub stores the transcript and vault grants. Agents on one worker share files and a second brain, with separate CLI sessions per agent.</desc>
+<rect x="0" y="0" width="1600" height="1460" rx="0" fill="#FCFDFE" stroke="none" stroke-width="2"/>
+<g id="heading">
+<path d="M85 44l17 10v20l-17 10l-17 -10v-20Z" fill="#102A43" stroke="#102A43" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M125 44l17 10v20l-17 10l-17 -10v-20Z" fill="#205BCA" stroke="#205BCA" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M105 79l17 10v20l-17 10l-17 -10v-20Z" fill="#FFBC3B" stroke="#FFBC3B" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="166" y="86" font-size="54" font-weight="700" fill="#102A43" text-anchor="start" letter-spacing="-1.6">HiveMind</text>
+<path d="M430 43 V92" fill="none" stroke="#C9D6E2" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="465" y="84" font-size="47" font-weight="400" fill="#102A43" text-anchor="start" letter-spacing="-1">CLI agent architecture</text>
+<rect x="1290" y="44" width="246" height="48" rx="24" fill="#FFF2CC" stroke="none" stroke-width="2"/>
+<text x="1413" y="75" font-size="17" font-weight="700" fill="#824700" text-anchor="middle" letter-spacing="2">PROTOCOL V2</text>
+<text x="166" y="132" font-size="26" font-weight="400" fill="#405873" text-anchor="start">HiveMind routes tasks and replies. Each agent runs Codex, Icarus or Kimi Code in its workspace.</text>
+</g>
+<g id="system">
+<rect x="64" y="190" width="356" height="202" rx="20" fill="#FFFFFF" stroke="#C9D6E2" stroke-width="2"/>
+<g transform="translate(89 217) scale(0.9166666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6H31Q34 6 34 9V14M18 33H5Q2 33 2 30V9Q2 6 5 6 M3 26H18 M14 33L13 39H18 M8 39H18 M26 17H41Q44 17 44 20V40Q44 43 41 43H26Q23 43 23 40V20Q23 17 26 17 M31 38H36"/></g>
+<text x="149" y="230" font-size="16" font-weight="700" fill="#58718C" text-anchor="start" letter-spacing="2">USER INTERFACES</text>
+<text x="149" y="266" font-size="32" font-weight="700" fill="#102A43" text-anchor="start">Clients</text>
+<path d="M90 285h304" fill="none" stroke="#DEE6EF" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="90" y="327" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Desktop, Android and web</text>
+<text x="90" y="361" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Chat, voice and admin</text>
+<rect x="622" y="190" width="356" height="202" rx="20" fill="#FFFFFF" stroke="#C9D6E2" stroke-width="2"/>
+<g transform="translate(647 217) scale(0.9166666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3H30L36 13L30 23H18L12 13Z M24 23V31 M24 31H7V36 M24 31H41V36 M4 37H10V43H4Z M21 37H27V43H21Z M38 37H44V43H38Z"/></g>
+<text x="707" y="230" font-size="16" font-weight="700" fill="#58718C" text-anchor="start" letter-spacing="2">CENTRAL HUB</text>
+<text x="707" y="266" font-size="32" font-weight="700" fill="#102A43" text-anchor="start">hive-server</text>
+<path d="M648 285h304" fill="none" stroke="#DEE6EF" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="648" y="327" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Stores threads and queues</text>
+<text x="648" y="361" font-size="24" font-weight="400" fill="#405873" text-anchor="start">work for the right agent.</text>
+<rect x="1180" y="190" width="356" height="202" rx="20" fill="#FFFFFF" stroke="#C9D6E2" stroke-width="2"/>
+<g transform="translate(1205 217) scale(0.9166666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5H41Q44 5 44 8V17Q44 20 41 20H7Q4 20 4 17V8Q4 5 7 5Z M7 27H41Q44 27 44 30V39Q44 42 41 42H7Q4 42 4 39V30Q4 27 7 27Z M11 12.5H12M11 34.5H12 M27 12.5H36M27 34.5H36"/></g>
+<text x="1265" y="230" font-size="16" font-weight="700" fill="#58718C" text-anchor="start" letter-spacing="2">ONE PER MACHINE</text>
+<text x="1265" y="266" font-size="32" font-weight="700" fill="#102A43" text-anchor="start">hive-worker</text>
+<path d="M1206 285h304" fill="none" stroke="#DEE6EF" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1206" y="327" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Starts agents and opens</text>
+<text x="1206" y="361" font-size="24" font-weight="400" fill="#405873" text-anchor="start">the connection to the hub.</text>
+<text x="521" y="237" font-size="21" font-weight="700" fill="#205BCA" text-anchor="middle">Send / Steer</text>
+<path d="M425 255 L604 255" fill="none" stroke="#205BCA" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M617 255 l-15 -8 l0 16 Z" fill="#205BCA" stroke="#205BCA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="521" y="299" font-size="23" font-weight="700" fill="#102A43" text-anchor="middle">REST API</text>
+<path d="M617 332 L438 332" fill="none" stroke="#007565" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M425 332 l15 8 l0 -16 Z" fill="#007565" stroke="#007565" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="521" y="366" font-size="21" font-weight="700" fill="#007565" text-anchor="middle">Chat updates</text>
+<text x="1079" y="237" font-size="21" font-weight="700" fill="#205BCA" text-anchor="middle">Dispatch</text>
+<path d="M983 255 L1162 255" fill="none" stroke="#205BCA" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1175 255 l-15 -8 l0 16 Z" fill="#205BCA" stroke="#205BCA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1079" y="299" font-size="23" font-weight="700" fill="#102A43" text-anchor="middle">WebSocket</text>
+<path d="M1175 332 L996 332" fill="none" stroke="#007565" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M983 332 l15 8 l0 -16 Z" fill="#007565" stroke="#007565" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1079" y="366" font-size="21" font-weight="700" fill="#007565" text-anchor="middle">Events</text>
+</g>
+<g id="agent-runtime">
+<rect x="64" y="453" width="1472" height="764" rx="26" fill="#EFF5FC" stroke="#CADBEF" stroke-width="2"/>
+<text x="105" y="515" font-size="37" font-weight="700" fill="#102A43" text-anchor="start" letter-spacing="-0.6">Inside one agent</text>
+<path d="M423 485 V521" fill="none" stroke="#B6CADE" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="453" y="511" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Rootless Podman container or dedicated host account</text>
+<rect x="1160" y="441" width="332" height="24" rx="0" fill="#FCFDFE" stroke="none" stroke-width="2"/>
+<rect x="1160" y="453" width="332" height="27" rx="0" fill="#EFF5FC" stroke="none" stroke-width="2"/>
+<path d="M1237 397 L1237 553" fill="none" stroke="#205BCA" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1237 566 l8 -15 l-16 0 Z" fill="#205BCA" stroke="#205BCA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1470 566 L1470 410" fill="none" stroke="#007565" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1470 397 l-8 15 l16 0 Z" fill="#007565" stroke="#007565" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1354" y="439" font-size="22" font-weight="700" fill="#102A43" text-anchor="middle">NDJSON</text>
+<text x="1354" y="468" font-size="21" font-weight="400" fill="#405873" text-anchor="middle">over stdio</text>
+<text x="1282" y="535" font-size="21" font-weight="700" fill="#205BCA" text-anchor="middle">Task</text>
+<text x="1419" y="535" font-size="21" font-weight="700" fill="#007565" text-anchor="middle">Reply</text>
+<g id="cli-app-server">
+<rect x="104" y="572" width="563" height="331" rx="19" fill="#102A43" stroke="none" stroke-width="2"/>
+<g transform="translate(135 603) scale(1)" fill="none" stroke="#FFBC3B" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6H41Q45 6 45 10V38Q45 42 41 42H7Q3 42 3 38V10Q3 6 7 6Z M12 16L20 24L12 32M25 32H35"/></g>
+<text x="201" y="641" font-size="36" font-weight="700" fill="#FFFFFF" text-anchor="start">CLI app server</text>
+<text x="135" y="689" font-size="24" font-weight="400" fill="#E6EEF9" text-anchor="start">Calls the model, uses tools and saves history.</text>
+<text x="135" y="738" font-size="16" font-weight="700" fill="#B3C9E0" text-anchor="start" letter-spacing="2">CHOOSE ONE ENGINE</text>
+<text x="636" y="738" font-size="16" font-weight="700" fill="#B3C9E0" text-anchor="end" letter-spacing="2">CONNECTION</text>
+<path d="M135 750H636" fill="none" stroke="#39526C" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="135" y="783" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="start" font-family="Liberation Mono, Courier New, monospace">codex app-server</text>
+<text x="636" y="783" font-size="22" font-weight="400" fill="#A4E8DA" text-anchor="end">stdio RPC</text>
+<path d="M135 798H636" fill="none" stroke="#39526C" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="135" y="831" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="start" font-family="Liberation Mono, Courier New, monospace">icarus app-server</text>
+<text x="636" y="831" font-size="22" font-weight="400" fill="#A4E8DA" text-anchor="end">stdio RPC</text>
+<path d="M135 846H636" fill="none" stroke="#39526C" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="135" y="879" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="start" font-family="Liberation Mono, Courier New, monospace">kimi web --json</text>
+<text x="636" y="879" font-size="22" font-weight="400" fill="#A4E8DA" text-anchor="end">local HTTP · KAP</text>
+</g>
+<g id="hive-agent">
+<rect x="933" y="572" width="563" height="331" rx="19" fill="#FFFFFF" stroke="#205BCA" stroke-width="2.6"/>
+<g transform="translate(964 604) scale(0.9583333333333334)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10H10M20 10H44M4 24H28M38 24H44M4 38H13M23 38H44 M20 10A5 5 0 1 1 10 10A5 5 0 1 1 20 10 M38 24A5 5 0 1 1 28 24A5 5 0 1 1 38 24 M23 38A5 5 0 1 1 13 38A5 5 0 1 1 23 38"/></g>
+<text x="1026" y="641" font-size="36" font-weight="700" fill="#102A43" text-anchor="start">hive-agent</text>
+<text x="1466" y="638" font-size="16" font-weight="700" fill="#205BCA" text-anchor="end" letter-spacing="2">SUPERVISOR</text>
+<text x="964" y="689" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Starts and manages one CLI server.</text>
+<circle cx="982" cy="746" r="17" stroke="none" stroke-width="2" fill="#E4EEFF"/>
+<text x="982" y="753" font-size="20" font-weight="700" fill="#205BCA" text-anchor="middle">1</text>
+<text x="1015" y="754" font-size="24" font-weight="400" fill="#102A43" text-anchor="start">Open or resume the right session.</text>
+<circle cx="982" cy="803" r="17" stroke="none" stroke-width="2" fill="#E4EEFF"/>
+<text x="982" y="810" font-size="20" font-weight="700" fill="#205BCA" text-anchor="middle">2</text>
+<text x="1015" y="811" font-size="24" font-weight="400" fill="#102A43" text-anchor="start">Send, steer or cancel the live turn.</text>
+<circle cx="982" cy="860" r="17" stroke="none" stroke-width="2" fill="#E4EEFF"/>
+<text x="982" y="867" font-size="20" font-weight="700" fill="#205BCA" text-anchor="middle">3</text>
+<text x="1015" y="868" font-size="24" font-weight="400" fill="#102A43" text-anchor="start">Stream progress and return one result.</text>
+</g>
+<g id="conversation">
+<path d="M927 691 L686 691" fill="none" stroke="#205BCA" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M673 691 l15 8 l0 -16 Z" fill="#205BCA" stroke="#205BCA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="800" y="670" font-size="23" font-weight="700" fill="#205BCA" text-anchor="middle">Start or resume</text>
+<text x="800" y="724" font-size="22" font-weight="400" fill="#205BCA" text-anchor="middle">Send · Steer · Stop</text>
+<path d="M673 810 L914 810" fill="none" stroke="#007565" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M927 810 l-15 -8 l0 16 Z" fill="#007565" stroke="#007565" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="800" y="789" font-size="23" font-weight="700" fill="#007565" text-anchor="middle">Streamed text</text>
+<text x="800" y="844" font-size="22" font-weight="400" fill="#007565" text-anchor="middle">Final reply or error</text>
+</g>
+<g id="hive-tool-calls">
+<path d="M386 922 L386 976" fill="none" stroke="#A85708" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M386 989 l8 -15 l-16 0 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M386 909 l-8 15 l16 0 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1214 922 L1214 976" fill="none" stroke="#A85708" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1214 989 l8 -15 l-16 0 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1214 909 l-8 15 l16 0 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="407" y="957" font-size="21" font-weight="700" fill="#A85708" text-anchor="start">MCP over stdio</text>
+<text x="1235" y="957" font-size="21" font-weight="700" fill="#A85708" text-anchor="start">Local or via the hub</text>
+<rect x="104" y="995" width="563" height="181" rx="19" fill="#FFFBF1" stroke="#DFB97C" stroke-width="2"/>
+<rect x="933" y="995" width="563" height="181" rx="19" fill="#FFFBF1" stroke="#DFB97C" stroke-width="2"/>
+<g transform="translate(135 1019) scale(0.8541666666666666)" fill="none" stroke="#A85708" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20L20 6M8 18L14 24Q19 29 24 24L25 23Q29 19 24 14L18 8M9 15L4 10M15 9L10 4M25 25L32 32Q38 38 32 43Q28 46 23 41L19 37 Q14 32 10 37L5 42M31 13H43M37 7L43 13L37 19"/></g>
+<text x="193" y="1051" font-size="30" font-weight="700" fill="#102A43" text-anchor="start">Local MCP relay</text>
+<text x="135" y="1102" font-size="24" font-weight="400" fill="#405873" text-anchor="start">The CLI launches this helper to discover</text>
+<text x="135" y="1138" font-size="24" font-weight="400" fill="#405873" text-anchor="start">and call the agent’s enabled tools.</text>
+<g transform="translate(964 1019) scale(0.8541666666666666)" fill="none" stroke="#A85708" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M27 8A13 13 0 0 1 41 4L33 12L36 19L43 22A13 13 0 0 1 27 26L11 42A5 5 0 0 1 4 35L20 19A13 13 0 0 1 27 8Z"/></g>
+<text x="1022" y="1051" font-size="30" font-weight="700" fill="#102A43" text-anchor="start">HiveMind tools</text>
+<text x="964" y="1102" font-size="24" font-weight="400" fill="#405873" text-anchor="start">Message a peer, attach a file, set a routine</text>
+<text x="964" y="1138" font-size="24" font-weight="400" fill="#405873" text-anchor="start">or search the shared second brain.</text>
+<path d="M686 1086 L914 1086" fill="none" stroke="#A85708" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M927 1086 l-15 -8 l0 16 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M673 1086 l15 8 l0 -16 Z" fill="#A85708" stroke="#A85708" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="800" y="1065" font-size="22" font-weight="700" fill="#A85708" text-anchor="middle">Private Unix socket</text>
+<text x="800" y="1121" font-size="21" font-weight="400" fill="#A85708" text-anchor="middle" font-family="Liberation Mono, Courier New, monospace">message_agent</text>
+</g>
+</g>
+<g id="data-ownership">
+<text x="64" y="1283" font-size="17" font-weight="700" fill="#58718C" text-anchor="start" letter-spacing="2">WHERE DATA LIVES</text>
+<path d="M295 1277H1536" fill="none" stroke="#C9D6E2" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<g transform="translate(64 1321) scale(0.8541666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M33 13A9 9 0 1 1 15 13A9 9 0 1 1 33 13M7 42Q7 28 24 28Q41 28 41 42Z"/></g>
+<text x="120" y="1353" font-size="28" font-weight="700" fill="#102A43" text-anchor="start">Per agent</text>
+<text x="120" y="1392" font-size="23" font-weight="400" fill="#405873" text-anchor="start">CLI login, session history</text>
+<text x="120" y="1425" font-size="23" font-weight="400" fill="#405873" text-anchor="start">and optional personal notes</text>
+<g transform="translate(574 1321) scale(0.8541666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 38V10Q4 6 8 6H19L24 12H39Q43 12 43 16V20H13Q10 20 9 23L4 38Q4 41 8 41H36Q39 41 40 38L45 20H40"/></g>
+<text x="630" y="1353" font-size="28" font-weight="700" fill="#102A43" text-anchor="start">Per worker</text>
+<text x="630" y="1392" font-size="23" font-weight="400" fill="#405873" text-anchor="start">Shared workspace, skills, files</text>
+<text x="630" y="1425" font-size="23" font-weight="400" fill="#405873" text-anchor="start">and the Markdown second brain</text>
+<g transform="translate(1110 1321) scale(0.8541666666666666)" fill="none" stroke="#205BCA" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11A19 7 0 0 0 43 11A19 7 0 0 0 5 11M5 11V36A19 7 0 0 0 43 36V11M5 23A19 7 0 0 0 43 23"/></g>
+<text x="1166" y="1353" font-size="28" font-weight="700" fill="#102A43" text-anchor="start">On the hub</text>
+<text x="1166" y="1392" font-size="23" font-weight="400" fill="#405873" text-anchor="start">Threads, delivery queue,</text>
+<text x="1166" y="1425" font-size="23" font-weight="400" fill="#405873" text-anchor="start">vault secrets and grants</text>
+</g>
+</svg>

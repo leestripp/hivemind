@@ -38,12 +38,14 @@ class WorkerStore;
  */
 class WorkerChannel {
 public:
-    WorkerChannel(WorkerStore& store, int port, std::string bind = "0.0.0.0");
+    WorkerChannel(WorkerStore& store, int port, std::string bind = "127.0.0.1");
     ~WorkerChannel();
 
     void start();
     void stop();
 
+    /// Only true on the live authenticated v2 connection.
+    bool supports_cli(const std::string& worker, const nlohmann::json& profile) const;
     bool is_online(const std::string& name) const;
 
     /// Names of all currently connected workers (Phase H: FileRoutes
@@ -169,7 +171,7 @@ public:
     std::function<void(const std::string& worker,
                        const nlohmann::json& frame)> on_frame;
 
-    static constexpr int kProto = 1;   // protocol major; hello must match
+    static constexpr int kProto = 2;   // protocol major; hello must match
 
 private:
     void handle(OmniNet::WebSocket::Connection& ws);

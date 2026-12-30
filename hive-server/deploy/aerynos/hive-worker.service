@@ -1,0 +1,20 @@
+[Unit]
+Description=HiveMind AerynOS worker
+Wants=hive-desktop-sockets.service hive-desktop-sockets.timer
+After=hive-desktop-sockets.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+KillMode=mixed
+UMask=0077
+WorkingDirectory=%h/.local/share/hive-worker/runtime
+EnvironmentFile=-%h/.config/hivemind/worker-session
+ExecStartPre=/usr/bin/mountpoint -q /workspace
+ExecStartPre=/usr/bin/test /workspace -ef %h/.local/share/hive-worker/workspace
+ExecStart=%h/.local/bin/hive-worker --name aerynos --server wss://leestrippai.com --key-file %h/.config/hivemind/worker.key
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

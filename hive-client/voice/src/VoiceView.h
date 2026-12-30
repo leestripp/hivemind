@@ -98,8 +98,8 @@ class VoiceView : public Gtk::Box {
     void toIdle(const std::string& message);
     void maybeStartListening();
     void sendTranscript();
-    void postTranscript(const std::string& text);
-    void sendAndEnterWait(const std::string& text);
+    void postTranscript(const std::string& text, const std::string& target);
+    void sendAndEnterWait(const std::string& text, const std::string& target = "");
     void syncAgentBusyChrome();
     bool reresolveIfThreadGone(const std::exception& e);
     void startIdleNarration();
@@ -115,11 +115,11 @@ class VoiceView : public Gtk::Box {
     std::string voiceNameFor(const std::string& senderId) const;
 
     // -- ticks ---------------------------------------------------------
-    void scheduleInboxWatch(int ms);
+    void scheduleConversationWatch(int ms);
     void schedulePollTick(int ms);
     void scheduleAudioDrainWatch();
     void audioDrainWatchTick();
-    void inboxWatchTick();
+    void conversationWatchTick();
     void pollTick();
     void handleTick(bool threadBusy, bool agentBusy, bool haveAgentBusy,
                     const std::string& error, const std::string& partial,
@@ -145,6 +145,8 @@ class VoiceView : public Gtk::Box {
     Gtk::Label* chimpflowStatus_ = nullptr;
     Gtk::Button* talk_ = nullptr;
     Gtk::Button* cancel_ = nullptr;
+    Gtk::Button* steer_ = nullptr;
+    std::string steer_target_, recording_target_;
     Gtk::Button* back_ = nullptr;
     sigc::signal<void()> signal_back_;
     SphereArea* sphere_ = nullptr;
@@ -185,7 +187,7 @@ class VoiceView : public Gtk::Box {
     long lastStatusUpdate_ = 0;
     long lastTalkClick_ = 0;
     sigc::connection speakAnim_;
-    sigc::connection inboxConn_;
+    sigc::connection conversationConn_;
     sigc::connection pollConn_;
     sigc::connection audioDrainConn_;
     sigc::connection healthConn_;

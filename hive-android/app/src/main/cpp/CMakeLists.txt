@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(hive_native CXX)
 
-# ── OpenGL sphere renderer (existing) ────────────────────────────────
+# ── Shared OpenGL voice halo ────────────────────────────────
 add_library(sphere SHARED sphere_renderer.cpp)
+target_include_directories(sphere PRIVATE ../../../../../hive-common/include)
 
 set_target_properties(sphere PROPERTIES
     CXX_STANDARD 17

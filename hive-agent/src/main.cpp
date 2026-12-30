@@ -1,8 +1,7 @@
 // hive-agent - the v2 "brain in the box" (Plan.md Phase A).
 //
-// A thin host around hive::Agent running INSIDE a podman container
-// (or standalone on any host). Speaks NDJSON over stdio with the
-// hive-worker; no HTTP, no OmniNet.
+// Supervises a CLI app server inside the agent runtime.
+// Worker traffic stays on stdio. See docs/cli-agents.md.
 //
 // Ops in (stdin, one JSON object per line):
 //   {"op":"task","id":"t1","text":"...","thread_id":"...",
@@ -18,28 +17,22 @@
 //   {"ev":"background_done","process_id":"bg_1","thread_id":"...",...}
 //   {"ev":"error","text":"..."}           (fatal/startup errors)
 //
-// Legacy/standalone config via environment (current hub tasks instead
-// carry the resolved provider/model config, including credentials, in
-// their llm block):
-//   HIVEMIND_AGENT_NAME          (required)
-//   HIVEMIND_AGENT_ID
-//   HIVEMIND_API_HOST / HIVEMIND_API_KEY / HIVEMIND_CHAT_ENDPOINT
-//   HIVEMIND_MODEL               (remote model id)
-//   HIVEMIND_MAX_CONTEXT / HIVEMIND_TEMPERATURE
-//   HIVEMIND_SYSTEM_PROMPT or HIVEMIND_SYSTEM_PROMPT_FILE
+// Required: HIVEMIND_AGENT_NAME, HIVEMIND_AGENT_ID and HIVEMIND_CLI.
+// Optional configuration:
+//   HIVEMIND_ROLE_JSON
 //   HIVEMIND_SKILLS_DIR          (read-only synced skills library mount;
 //                                 ':'-separated for several)
 //   HIVEMIND_MCP_SERVERS         (JSON array; seeded into hive-agent.db)
-//   HIVEMIND_AGENT_HOME       (default <project>/.daedalus/daedalus-<Name>)
+//   HIVEMIND_AGENT_HOME       (default <project>/.hive-agent/<Name>)
 //
 // argv[1] = project root (default CWD; the worker launches with
-// /workspace so hive-brain state lands on the shared volume).
+// /workspace so agent state lands on the shared volume).
 
-#include "library/Agent.h"
+#include "types/BaseTool.h"
+#include "cli/Supervisor.h"
+#include "hivemind/CliProfile.h"
+#include <fcntl.h>
 #include "core/settings.h"
-#include "core/ReplyAccumulator.h"
-#include "types/ProviderConfig.h"
-#include "library/AgentSink.h"
 #include "types/AgentConfig.h"
 #include "core/McpSeed.h"
 #include "core/BackgroundProcessManager.h"
@@ -81,12 +74,13 @@ std::string env_or(const char* name, const std::string& fallback = "") {
 // while response events may interleave).
 std::mutex g_out_mtx;
 
+FILE* protocol_out = stdout;
 void emit(const json& j) {
     std::lock_guard<std::mutex> lk(g_out_mtx);
-    std::string line = j.dump();
-    std::fwrite(line.data(), 1, line.size(), stdout);
-    std::fputc('\n', stdout);
-    std::fflush(stdout);
+    std::string line = j.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::fwrite(line.data(), 1, line.size(), protocol_out);
+    std::fputc('\n', protocol_out);
+    std::fflush(protocol_out);
 }
 
 void log_err(const std::string& msg) {
@@ -277,118 +271,6 @@ private:
 };
 SecretBridge g_secrets;
 
-// NDJSON sink: hive-brain events -> protocol events; collects the turn's
-// user-facing output (assistant prose + untruncated tell_user payloads,
-// same semantics as the v1 hive-server sink).
-class NdjsonSink : public hive::AgentSink {
-public:
-    void begin_task(const std::string& id) {
-        std::lock_guard<std::mutex> lk(m_);
-        task_id_ = id;
-        replies_.begin();
-        errored_ = false;
-    }
-
-    std::string user_output() const { return replies_.user_output(); }
-    bool errored() const { return errored_.load(); }
-
-    void on_assistant_delta(std::string_view text) noexcept override {
-        replies_.append_assistant(text);
-        emit({{"ev", "delta"}, {"task", current_task()}, {"text", std::string(text)}});
-    }
-
-    void progress(std::string_view kind, std::string_view tool = {},
-                  const json& detail = json::object()) noexcept {
-        try {
-            json ev = {{"ev", "progress"}, {"task", current_task()},
-                       {"kind", std::string(kind)}};
-            if (!tool.empty()) ev["tool"] = std::string(tool);
-            if (!detail.empty()) ev["detail"] = detail;
-            emit(ev);
-        } catch (const std::exception& e) {
-            // Observability must never terminate the turn it monitors.
-            log_err(std::string("progress event failed: ") + e.what());
-        } catch (...) {
-            log_err("progress event failed: unknown error");
-        }
-    }
-
-    void on_tool_call(std::string_view name,
-                      const nlohmann::json& args) noexcept override {
-        replies_.on_tool_call(name, args);
-        progress("tool_call", name);
-    }
-
-    void on_tool_result(std::string_view name,
-                        std::string_view /*call_id*/,
-                        const nlohmann::json& result) noexcept override {
-        replies_.on_tool_result(name, result);
-        progress("tool_result", name);
-    }
-
-    void on_tool_progress(std::string_view name,
-                          const nlohmann::json& update) noexcept override {
-        json detail = json::object();
-        if (update.is_object()) {
-            for (const char* key : {"stage", "percent"})
-                if (update.contains(key)) detail[key] = update[key];
-        }
-        progress("tool_progress", name, detail);
-    }
-
-    void on_llm_wait_started() noexcept override {
-        progress("llm_wait_started");
-    }
-
-    void on_llm_response_started() noexcept override {
-        progress("llm_response_started");
-    }
-
-    void on_llm_request_finished() noexcept override {
-        progress("llm_request_finished");
-    }
-
-    // Brain state machine -> roster presence. hive-brain notifies every
-    // transition; terminal turn states map back to "ready" (the agent is
-    // idle and waiting for the next task, not "done" forever).
-    void on_state_change(int /*from*/, int to) noexcept override {
-        std::string st = hive::to_string(static_cast<hive::AgentState>(to));
-        for (auto& c : st) c = (char)tolower((unsigned char)c);
-        if (st == "done" || st == "cancelled") st = "ready";
-        if (st == "idle") return;   // constructed/reset noise; fleet already knows
-        emit({{"ev", "status"}, {"state", st}});
-        progress("state_change", {}, {{"state", st}});
-    }
-
-    void on_error(hive::ErrorKind /*kind*/, std::string_view msg,
-                  bool will_retry) noexcept override {
-        errored_ = true;
-        progress("llm_error", {}, {{"will_retry", will_retry}});
-        emit({{"ev", "log"},
-              {"level", will_retry ? "warn" : "error"},
-              {"text", std::string(msg)}});
-    }
-
-    void on_log(hive::LogLevel /*lvl*/,
-                std::string_view msg) noexcept override {
-        // Operational chatter goes to stderr, NOT the protocol stream.
-        std::fwrite(msg.data(), 1, msg.size(), stderr);
-        std::fputc('\n', stderr);
-        std::fflush(stderr);
-    }
-
-private:
-    std::string current_task() const {
-        std::lock_guard<std::mutex> lk(m_);
-        return task_id_;
-    }
-
-    mutable std::mutex m_;
-    std::string task_id_;
-    ReplyAccumulator replies_;
-    std::atomic<bool> errored_{false};
-};
-
 } // namespace
 
 // Phase 35: current turn's thread id — set by the turn thread before
@@ -414,13 +296,9 @@ static std::string g_runtime = "container";   // HIVEMIND_RUNTIME
 static json g_roster = json::array();
 static std::mutex g_roster_mu;
 
-// User Inbox snapshot, cached from each task frame (hub injects recent
-// messages). read_user_inbox answers from it — the inbox was write-only
-// for agents before this; they could message_user but never read back.
-static json g_user_inbox = json::array();
-static std::mutex g_inbox_mu;
-
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--desktop-mcp")
+        return hive::cli::relay(argv[2]);
     // Phase 72: --env-file <path> — KEY=VALUE lines setenv()'d before any
     // config is read. The host-agent spawn path uses this so secrets never
     // appear in the process argv (visible to every user via ps). Container
@@ -443,6 +321,16 @@ int main(int argc, char** argv) {
         }
         positional.push_back(a);
     }
+    json profile;
+    try {
+        profile = hivemind::cli::profile(json::parse(env_or("HIVEMIND_CLI", "{}")));
+    } catch (...) { emit({{"ev","error"},{"code","invalid_profile"}}); return 2; }
+    {
+        hive::isolate_cli_grants();
+        // Libraries must never write diagnostics to the NDJSON channel.
+        protocol_out = fdopen(fcntl(1, F_DUPFD_CLOEXEC, 3), "w");
+        if (!protocol_out || !freopen("/dev/null", "w", stdout)) return 2;
+    }
     // -- config ----------------------------------------------------------
     const fs::path project_root =
         fs::absolute(!positional.empty() ? fs::path(positional.front())
@@ -454,6 +342,7 @@ int main(int argc, char** argv) {
     {
         std::error_code ec;
         fs::current_path(project_root, ec);
+        if (ec) return 2;
         if (ec) log_err("warning: chdir to project root failed: " +
                         ec.message());
     }
@@ -469,8 +358,6 @@ int main(int argc, char** argv) {
     hive::AgentConfig cfg;
     cfg.project_root = project_root;
     cfg.agent_name   = name;
-    cfg.session_id   = "hive-" + name;   // stable prompt-cache key
-    cfg.user_agent   = "hivemind-agent/" GIT_VERSION;
 
     // Per-agent state dir on the (shared) project volume: history, memory,
     // todos, logs, hive-agent.db — all at <project>/.hive-agent/<Name>/.
@@ -479,25 +366,8 @@ int main(int argc, char** argv) {
     if (!home_env.empty()) {
         cfg.agent_home = home_env;
     } else {
-        fs::path home = project_root / ".hive-agent" / name;
-        std::error_code ec;
-        fs::path prev = project_root / ".daedalus" / ("daedalus-" + name);
-        if (!fs::exists(home, ec) && fs::is_directory(prev, ec)) {
-            fs::create_directories(home.parent_path(), ec);
-            fs::rename(prev, home, ec);
-            if (!ec) log_err("migrated agent state → " + home.string());
-            ec.clear();
-        }
-        cfg.agent_home = home.string();
+        cfg.agent_home = project_root / ".hive-agent" / name;
     }
-
-    // Phase 43: no LLM env config — the hub owns the provider/model
-    // registry and injects the resolved config (endpoint + key + tuning)
-    // into every task frame; applied to the settings store before the turn.
-
-
-    cfg.stream = true;
-    cfg.max_agent_iterations = 600;
 
     // Curated starters are writable starting copies. Search them before the
     // shared workspace so an agent's same-named correction wins; a private
@@ -525,7 +395,6 @@ int main(int argc, char** argv) {
         dirs.push_back(global_dir);
         const fs::path private_dir = fs::path(env_or("HOME")) / ".agents/skills";
         dirs.push_back(private_dir);
-        cfg.skills_include_default_directories = false;
         cfg.skills_dirs = std::move(dirs);
     }
     // Phase 50: per-skill gate from the hub (comma-joined names). Applied
@@ -543,34 +412,22 @@ int main(int argc, char** argv) {
         }
     }
 
-    // System prompt: inline env wins, then file, then hive-brain defaults.
-    if (auto sp = env_or("HIVEMIND_SYSTEM_PROMPT"); !sp.empty()) {
-        cfg.system_prompt = sp;
-    } else if (auto f = env_or("HIVEMIND_SYSTEM_PROMPT_FILE"); !f.empty()) {
-        std::ifstream in(f);
-        cfg.system_prompt.assign(std::istreambuf_iterator<char>(in),
-                                 std::istreambuf_iterator<char>());
+    // Role text arrives as a JSON string in the private runtime environment.
+    if (auto role = env_or("HIVEMIND_ROLE_JSON"); !role.empty()) {
+        auto parsed = json::parse(role,nullptr,false);
+        if (!parsed.is_string()) return 2;
+        cfg.system_prompt = parsed.get<std::string>();
     }
 
-    // HiveMind runtime boundary (2026-11-04 review): keep autonomous work
-    // autonomous, but make host-owned model configuration and shell safety
-    // explicit. These are instructions, not an interactive approval flow.
+    cfg.system_prompt += "\n\nYou are " + name + ", a HiveMind teammate. "
+            "Use the assigned CLI and its configured model. Work autonomously within "
+            "the requested scope. Use HiveMind tools for collaboration and scheduling. "
+            "Never change runtime credentials, execute destructive system commands, "
+            "bypass policy or start independent goal loops.\n";
     cfg.system_prompt +=
-        "\n\n## Runtime configuration and autonomy\n"
-        "- The hub owns provider/model selection and credentials. It injects "
-        "the resolved configuration for each task. Never try to change your "
-        "provider or model through hub APIs, local settings/databases, or "
-        "task-frame data, and do not look for a workaround. If a task "
-        "requires such a change, explain that it is host-owned instead.\n"
-        "- Work autonomously within the user's instructions, active skills, "
-        "and this system prompt. Do not invent permission checks, human "
-        "approval pop-ups, or confirmation rituals for ordinary allowed "
-        "work; there is no such interactive agent approval flow.\n"
-        "- Never run destructive or system-damaging shell commands (for "
-        "example, erasing a filesystem/root tree, formatting a disk, or a "
-        "fork bomb). Do not disguise a dangerous command or bypass a safety "
-        "block through another command or tool. Choose a safe alternative, "
-        "or report why the task cannot proceed safely.\n";
+        "\n\nReply directly in the originating thread. Include the result in your final response. "
+        "Use message_agent only to contact a named teammate. HiveMind delivers your reply "
+        "and attachments to this thread even when the user is away.";
 
     // Phase 35: every agent learns attach_file regardless of role prompt
     // (SystemPromptBuilder composes the remaining sections regardless).
@@ -634,10 +491,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    // -- agent + sink ----------------------------------------------------
-    auto sink = std::make_shared<NdjsonSink>();
-
-    hive::Agent agent(cfg, sink);
+    std::unique_ptr<hive::cli::Supervisor> supervisor;
+    try {
+        supervisor = std::make_unique<hive::cli::Supervisor>(
+                cfg, env_or("HIVEMIND_AGENT_ID"), profile, emit);
+    } catch (...) {
+        emit({{"ev","error"},{"code","invalid_profile"}});
+        return 2;
+    }
+    auto register_tool = [&](std::unique_ptr<hive::BaseTool> tool) {
+        supervisor->register_tool(std::move(tool));
+    };
     // message_agent: async agent-to-agent via the hub (v1-validated
     // design). The tool emits an NDJSON event; the worker relays it as
     // agent_msg; the hub posts to the pair thread and the reply arrives
@@ -688,13 +552,10 @@ int main(int argc, char** argv) {
                                 "check progress."}};
             if (resp.contains("delivery_id"))
                 out["delivery_id"] = resp["delivery_id"];
-            if (resp.value("redirected_to_user_inbox", false))
-                out["note"] = "target resolved to the USER — message was "
-                              "posted to the user's inbox instead";
             return out;
         }
     };
-    agent.register_tool(std::make_unique<MessageAgentTool>());
+    register_tool(std::make_unique<MessageAgentTool>());
 
     // message_status (Phase 66d): the agent's visibility into the
     // durable delivery queue — every message it sent (or a specific
@@ -741,7 +602,7 @@ int main(int argc, char** argv) {
                      resp.value("deliveries", json::array())}};
         }
     };
-    agent.register_tool(std::make_unique<MessageStatusTool>());
+    register_tool(std::make_unique<MessageStatusTool>());
 
     // message_mark (§MsgStatus 2026-10-22): the task-lifecycle marker —
     // claimed / done / verified on a THREAD message, broker-side so
@@ -810,7 +671,7 @@ int main(int argc, char** argv) {
                     {"marked", resp.value("status", json(nullptr))}};
         }
     };
-    agent.register_tool(std::make_unique<MessageMarkTool>());
+    register_tool(std::make_unique<MessageMarkTool>());
 
     // ── Agent file sharing (2026-10-11, Plan.md) ─────────────────────
     // Four tools over the ShareBridge: share_file stages + registers +
@@ -874,7 +735,7 @@ int main(int argc, char** argv) {
             return out;
         }
     };
-    agent.register_tool(std::make_unique<ShareFileTool>());
+    register_tool(std::make_unique<ShareFileTool>());
 
     class ListSharedFilesTool final : public hive::BaseTool {
     public:
@@ -906,7 +767,7 @@ int main(int argc, char** argv) {
                     {"shares", resp.value("shares", json::array())}};
         }
     };
-    agent.register_tool(std::make_unique<ListSharedFilesTool>());
+    register_tool(std::make_unique<ListSharedFilesTool>());
 
     class FetchSharedFileTool final : public hive::BaseTool {
     public:
@@ -947,7 +808,7 @@ int main(int argc, char** argv) {
                     {"size", resp.value("size", 0)}};
         }
     };
-    agent.register_tool(std::make_unique<FetchSharedFileTool>());
+    register_tool(std::make_unique<FetchSharedFileTool>());
 
     class RevokeSharedFileTool final : public hive::BaseTool {
     public:
@@ -984,53 +845,7 @@ int main(int argc, char** argv) {
                             "deleted."}};
         }
     };
-    agent.register_tool(std::make_unique<RevokeSharedFileTool>());
-
-    // message_user (Phase 44): the agent's direct line to the HUMAN.
-    // Posts into the hub's singleton User Inbox thread — a one-way,
-    // loop-safe notification channel with zero agent participants, so
-    // nothing sent here can wake another agent. Before this tool existed,
-    // agents trying to address the user improvised into group threads,
-    // fanned in to every participant and looped endlessly (2026-09-09).
-    class MessageUserTool final : public hive::BaseTool {
-    public:
-        std::string get_name() const override { return "message_user"; }
-        std::string get_description() const override {
-            return "Send a direct message to the human user. This is the "
-                   "ONLY correct way to address the user outside your own "
-                   "thread reply. Use it for: status updates the user should "
-                   "see, questions only the user can answer, and finished "
-                   "deliverables you want to hand over. The message lands in "
-                   "the user's dedicated inbox thread and is NOT delivered "
-                   "to any other agent, so it can never start an agent "
-                   "loop. NEVER post user-directed messages into group "
-                   "threads, and do NOT use message_agent for the user - "
-                   "message_agent is strictly agent-to-agent. The user "
-                   "reads the inbox when they are around; do not wait for "
-                   "a reply, continue your own work.";
-        }
-        json get_definition() const override {
-            json text   = {{"type","string"},
-                           {"description","Message body for the human user"}};
-            json params = {{"type","object"},
-                           {"properties",{{"text",text}}},
-                           {"required",{"text"}}};
-            return {{"type","function"},
-                    {"function",{{"name","message_user"},
-                                 {"description", get_description()},
-                                 {"parameters",params}}}};
-        }
-        json execute(const json& args, hive::HostToolContext&) override {
-            const std::string text = args.value("text","");
-            if (text.empty())
-                return {{"status","error"},{"error","text required"}};
-            emit({{"ev","send_user_message"},{"text",text}});
-            return {{"status","success"},
-                    {"note","posted to the user's inbox; do not wait for a "
-                            "reply - the user reads it asynchronously"}};
-        }
-    };
-    agent.register_tool(std::make_unique<MessageUserTool>());
+    register_tool(std::make_unique<RevokeSharedFileTool>());
 
     // list_agents (Phase 40): company directory from the roster the hub
     // injects into every task frame.
@@ -1056,37 +871,7 @@ int main(int argc, char** argv) {
             return {{"status","success"}, {"agents", g_roster}};
         }
     };
-    agent.register_tool(std::make_unique<ListAgentsTool>());
-
-    // read_user_inbox: the inbox is the agent's direct line to the human
-    // (message_user) — and now readable, so an agent can check what the
-    // user has actually been sent (its own notes included) before writing
-    // more. Answers from the hub's task-frame snapshot, so it is fresh at
-    // task start; anything newer arrives as a new task by design.
-    class ReadUserInboxTool final : public hive::BaseTool {
-    public:
-        std::string get_name() const override { return "read_user_inbox"; }
-        std::string get_description() const override {
-            return "Read recent messages in the human user's inbox - notes "
-                   "agents (including you via message_user) have delivered "
-                   "to the user, with sender name and timestamp. Use it "
-                   "before writing to the user to see what they have "
-                   "already been told, or to confirm your own message_user "
-                   "note landed. Snapshot from the start of this task.";
-        }
-        json get_definition() const override {
-            return {{"type","function"},
-                    {"function",{{"name","read_user_inbox"},
-                                 {"description", get_description()},
-                                 {"parameters",{{"type","object"},
-                                                {"properties",json::object()}}}}}};
-        }
-        json execute(const json&, hive::HostToolContext&) override {
-            std::lock_guard<std::mutex> lk(g_inbox_mu);
-            return {{"status","success"}, {"messages", g_user_inbox}};
-        }
-    };
-    agent.register_tool(std::make_unique<ReadUserInboxTool>());
+    register_tool(std::make_unique<ListAgentsTool>());
 
     // attach_file (Phase 35): agent → chat attachments. Copies a
     // workspace file into the thread's outgoing dir; the worker ships it
@@ -1139,12 +924,20 @@ int main(int argc, char** argv) {
                 return {{"status","error"},
                         {"error","path must stay under the workspace root"}};
             const fs::path src = g_workspace_root / rel;
-            if (!fs::is_regular_file(src, ec))
+            auto confined = [&](const fs::path& path) {
+                auto candidate = fs::weakly_canonical(path, ec);
+                if (ec) return false;
+                auto root = fs::canonical(g_workspace_root, ec);
+                auto relative = candidate.lexically_relative(root);
+                return !ec && !relative.empty() && *relative.begin() != "..";
+            };
+            if (!confined(src) || !fs::is_regular_file(src, ec))
                 return {{"status","error"},
                         {"error","not a file: " + root_str + "/" +
                          rel.generic_string()}};
             const fs::path outdir = g_workspace_root / "attachments" /
                                     g_thread_id / "outgoing";
+            if (!confined(outdir)) return {{"status","error"},{"error","unsafe attachment destination"}};
             fs::create_directories(outdir, ec);
             if (ec) return {{"status","error"},{"error",ec.message()}};
             std::string fname = src.filename().string();
@@ -1170,7 +963,7 @@ int main(int argc, char** argv) {
                      "this turn ends"}};
         }
     };
-    agent.register_tool(std::make_unique<AttachFileTool>());
+    register_tool(std::make_unique<AttachFileTool>());
 
     // ── Phase 53: scheduled tasks (routines) — hub-managed via the
     // routine_req/routine_resp bridge. Tools mirror the hub's Scheduled
@@ -1219,7 +1012,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<ScheduleTaskTool>());
+    register_tool(std::make_unique<ScheduleTaskTool>());
 
     class ListSchedulesTool final : public hive::BaseTool {
     public:
@@ -1247,7 +1040,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<ListSchedulesTool>());
+    register_tool(std::make_unique<ListSchedulesTool>());
 
     // 2026-10-18 (Plan.md): full-prompt read. list_schedules is compact
     // (no prompt body) so it can never truncate past the tool-result
@@ -1279,7 +1072,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<GetScheduleTool>());
+    register_tool(std::make_unique<GetScheduleTool>());
 
     class UpdateScheduleTool final : public hive::BaseTool {
     public:
@@ -1345,7 +1138,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<UpdateScheduleTool>());
+    register_tool(std::make_unique<UpdateScheduleTool>());
 
     class DeleteScheduleTool final : public hive::BaseTool {
     public:
@@ -1374,7 +1167,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<DeleteScheduleTool>());
+    register_tool(std::make_unique<DeleteScheduleTool>());
 
     // Durable one-shot event triggers. These complement time-based routines:
     // the hub owns the subscription and wakes this agent on a real state
@@ -1417,7 +1210,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<CreateTriggerTool>());
+    register_tool(std::make_unique<CreateTriggerTool>());
 
     class ListTriggersTool final : public hive::BaseTool {
     public:
@@ -1442,7 +1235,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<ListTriggersTool>());
+    register_tool(std::make_unique<ListTriggersTool>());
 
     class DeleteTriggerTool final : public hive::BaseTool {
     public:
@@ -1471,7 +1264,7 @@ int main(int argc, char** argv) {
             return resp.value("result", json::object());
         }
     };
-    agent.register_tool(std::make_unique<DeleteTriggerTool>());
+    register_tool(std::make_unique<DeleteTriggerTool>());
 
     // browser_* (Phase 47): computer use — recreation of the original
     // hub-side tools lost in the Phase C refactor. Backed by browser_driver.py
@@ -1479,8 +1272,8 @@ int main(int argc, char** argv) {
     // client's Computer view). On plain :latest images the driver is
     // absent and every action returns a descriptive error.
     for (auto& spec : hive::BrowserTool::specs())
-        agent.register_tool(std::make_unique<hive::BrowserTool>(std::move(spec)));
-    agent.register_tool(std::make_unique<hive::BrowserFillSecretTool>());
+        register_tool(std::make_unique<hive::BrowserTool>(std::move(spec)));
+    register_tool(std::make_unique<hive::BrowserFillSecretTool>());
 
     // secrets_* (Phase 61): the hub brokers granted secrets into the
     // secrets_create: mint a NEW credential into the broker instead of
@@ -1561,7 +1354,7 @@ int main(int argc, char** argv) {
                             "value in this session's context."}};
         }
     };
-    agent.register_tool(std::make_unique<SecretsCreateTool>());
+    register_tool(std::make_unique<SecretsCreateTool>());
 
     // secrets_delete (2026-10-20, lee-approved; Bob report: the agent
     // surface was list/get/create only — stale entries needed lee's
@@ -1616,23 +1409,27 @@ int main(int argc, char** argv) {
                             "agents still hold it."}};
         }
     };
-    agent.register_tool(std::make_unique<SecretsDeleteTool>());
+    register_tool(std::make_unique<SecretsDeleteTool>());
 
     // container environment at spawn (Phase 60); these tools let the
     // agent discover (secrets_list) and read (secrets_get) them.
-    agent.register_tool(std::make_unique<hive::SecretsListTool>());
-    agent.register_tool(std::make_unique<hive::SecretsGetTool>());
+    register_tool(std::make_unique<hive::SecretsListTool>());
+    register_tool(std::make_unique<hive::SecretsGetTool>());
 
     // Service sharing (2026-10-09): register a container service on a
     // pre-published port and get its stable worker-host URL. See
     // tools/ServiceTools.h and hive-worker/src/runner.cpp.
-    agent.register_tool(std::make_unique<hive::ShareServiceTool>());
-    agent.register_tool(std::make_unique<hive::ListServicesTool>());
-    agent.register_tool(std::make_unique<hive::UnshareServiceTool>());
+    register_tool(std::make_unique<hive::ShareServiceTool>());
+    register_tool(std::make_unique<hive::ListServicesTool>());
+    register_tool(std::make_unique<hive::UnshareServiceTool>());
+    json capabilities = json::object();
     try {
-        agent.initialize();
+        capabilities = supervisor->start();
+    } catch (const hive::cli::Error& e) {
+        emit({{"ev","error"},{"code",e.code},{"text",e.what()}});
+        return 2;
     } catch (const std::exception& e) {
-        emit({{"ev", "error"}, {"text", std::string("init: ") + e.what()}});
+        emit({{"ev", "error"}, {"text", "CLI setup failed"}});
         return 2;
     }
     auto& background_processes = BackgroundProcessManager::get_instance();
@@ -1670,15 +1467,16 @@ int main(int argc, char** argv) {
         });
 
     emit({{"ev", "ready"},
-          {"agent", name},
+          {"agent", name}, {"protocol",2}, {"capabilities",capabilities},
           {"version", GIT_VERSION},
           {"pid", (long long)::getpid()}});
 
     // -- turn thread: drains the task queue, one turn at a time ----------
-    struct Task { std::string id, text, thread_id; };
+    struct Task { std::string id, text, thread_id; json frame; bool cancelled = false; };
     std::mutex q_mtx;
     std::condition_variable q_cv;
     std::deque<Task> queue;
+    std::string running;
     std::atomic<bool> stopping{false};
 
     std::thread turn_thread([&] {
@@ -1690,46 +1488,31 @@ int main(int argc, char** argv) {
                 if (stopping) return;
                 t = std::move(queue.front());
                 queue.pop_front();
+                running = t.id;
             }
             g_thread_id = t.thread_id;
             g_task_id = t.id;
             background_processes.set_current_origin(t.id, t.thread_id);
-            sink->begin_task(t.id);
-            std::string err;
-            try {
-                agent.submit_user_message(t.text);
-                agent.run_one_turn();
-            } catch (const std::exception& e) {
-                err = e.what();
+            {
+                std::lock_guard lk(g_roster_mu);
+                g_roster = t.frame.value("roster", json::array());
             }
-            std::string body = sink->user_output();
-            // §2026-09-30 silent-mute fix: a turn ended by the LLM fatal
-            // breaker (every API call rejected, e.g. a poisoned MCP tool
-            // schema) returned DONE with err empty — the hub saw done:true
-            // + error:"" and the mute was invisible. Surface the cause.
-            if (err.empty())
-                err = agent.fatal_breaker_error();
-            if (body.empty() && err.empty() && !sink->errored())
-                body = "(agent produced no output)";
-            // Phase 64: per-turn stats ride the message frame so the hub
-            // can store them on the reply and clients can render context
-            // usage / prompt-cache / iteration info per message.
-            const auto st = agent.stats();
-            emit({{"ev", "message"},
-                  {"task", t.id},
-                  {"thread_id", t.thread_id},
-                  {"body", body},
-                  {"error", err},
-                  {"background_active",
-                   background_processes.list_active_processes().size()},
-                  {"stats",
-                   {{"prompt_tokens", st.prompt_tokens},
-                    {"completion_tokens", st.completion_tokens},
-                    {"total_tokens", st.total_tokens},
-                    {"cached_tokens", st.cached_tokens},
-                    {"max_context_size", st.max_context_size},
-                    {"iterations", st.iteration},
-                    {"message_count", st.message_count}}}});
+            {
+                json result;
+                if (t.cancelled)
+                    result = {{"error_code","cancelled"},{"error","Turn cancelled"}};
+                else if (t.frame.value("cli",json::object()) != profile || t.frame.contains("llm"))
+                    result = {{"error_code","profile_mismatch"},{"error","Stale CLI configuration"}};
+                else {
+                    t.frame["text"] = t.text;
+                    result = supervisor->run(t.frame);
+                }
+                result.update({{"ev","message"},{"task",t.id},{"thread_id",t.thread_id},
+                    {"background_active",background_processes.list_active_processes().size()}});
+                { std::lock_guard lk(q_mtx); running.clear(); }
+                emit(result);
+                continue;
+            }
         }
     });
 
@@ -1742,54 +1525,18 @@ int main(int argc, char** argv) {
         catch (...) { log_err("bad json line ignored"); continue; }
 
         const std::string kind = op.value("op", "");
+        if(kind=="approval_reply"){
+            supervisor->answer(op);
+            continue;
+        }
+        if(kind=="steer"){
+            supervisor->steer(op);
+            continue;
+        }
         if (kind == "task") {
-            if (op.contains("user_inbox") && op["user_inbox"].is_array()) {
-                std::lock_guard<std::mutex> lk(g_inbox_mu);
-                g_user_inbox = op["user_inbox"];
-            }
-            if (op.contains("roster") && op["roster"].is_array()) {
-                std::lock_guard<std::mutex> lk(g_roster_mu);
-                g_roster = op["roster"];
-            }
-
-            // Phase 43: hub-owned LLM config. The hub resolves the agent's
-            // model → provider (endpoint + key) and injects it here; the
-            // brain upserts into its settings store and switches model.
-            // Any model can run on any machine; config changes are live.
-            if (op.contains("llm") && op["llm"].is_object()) {
-                const auto& L = op["llm"];
-                hive::ProviderConfig pc;
-                pc.name          = L.value("provider", "");
-                pc.host          = L.value("host", "");
-                pc.api_key       = L.value("api_key", "");
-                pc.chat_endpoint = L.value("chat_endpoint", "");
-                pc.plugin        = L.value("plugin", "");
-                const std::string model    = L.value("model", "");
-                const std::string model_id = L.value("model_id", model);
-                if (auto* st = agent.settings(); st && !pc.name.empty() && !model.empty()) {
-                    st->upsert_provider(pc);
-                    hive::ModelConfig mc;
-                    mc.name = model; mc.provider = pc.name; mc.model_id = model_id;
-                    st->upsert_model(mc);
-                    if (agent.switch_model(model)) {
-                        log_err("llm config applied: " + model + " via " + pc.name);
-                        // 2026-10-01: hub-selected thinking level rides the
-                        // Phase 43 frame ("" = provider default). Runtime
-                        // toggle stores into cfg_, so model rebuilds keep it;
-                        // plugins silently ignore levels the model rejects.
-                        const auto level = hive::thinking_level_from_string(
-                            L.value("thinking_level", ""));
-                        agent.set_thinking_level(level);
-                        if (level != hive::ThinkingLevel::Default)
-                            log_err(std::string("thinking level: ")
-                                    + hive::to_string(level));
-                    } else {
-                        log_err("llm config apply failed for model '" + model + "'");
-                    }
-                }
-            }
+            emit({{"ev","ack"},{"task",op.value("id","")},{"stage","received"}});
             Task t{op.value("id", ""), op.value("text", ""),
-                   op.value("thread_id", "")};
+                   op.value("thread_id", ""), op};
             // Attachments: the worker places them under
             // /workspace/attachments/<thread_id>/ first; the prompt gets
             // an explicit reference list so the agent knows they exist.
@@ -1801,7 +1548,6 @@ int main(int argc, char** argv) {
                     if (!p.empty()) t.text += "\n- " + p;
                 }
             }
-            if (t.text.empty()) continue;
             {
                 std::lock_guard<std::mutex> lk(q_mtx);
                 queue.push_back(std::move(t));
@@ -1820,7 +1566,12 @@ int main(int argc, char** argv) {
                    kind == "share_fetch_resp" || kind == "share_revoke_resp") {
             g_shares.resolve(op.value("id", ""), op);
         } else if (kind == "cancel") {
-            agent.cancel();
+            {
+                std::lock_guard lk(q_mtx);
+                const auto id = op.value("task", "");
+                for (auto& t : queue) if (t.id == id) t.cancelled = true;
+                if (running == id) supervisor->cancel(id);
+            }
         } else if (kind == "shutdown") {
             break;
         }
@@ -1828,10 +1579,16 @@ int main(int argc, char** argv) {
 
     // stdin EOF (worker stopped the pipe) == shutdown.
     stopping = true;
+    {
+        std::lock_guard lk(q_mtx);
+        supervisor->cancel(running);
+    }
     q_cv.notify_all();
     if (turn_thread.joinable()) turn_thread.join();
     background_processes.shutdown();
-    try { agent.shutdown(); }           // persists history + memory
+    try {
+        supervisor.reset();
+    }           // persists history + memory
     catch (const std::exception& e) { log_err(std::string("shutdown: ") + e.what()); }
     return 0;
 }

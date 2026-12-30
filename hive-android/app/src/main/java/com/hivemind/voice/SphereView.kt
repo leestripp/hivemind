@@ -5,12 +5,11 @@ import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
-import kotlin.math.abs
-import kotlin.math.sin
+import android.view.Choreographer
 
-/** Visual states for the sphere — mirror the shader's uState values. */
-enum class SphereState(val v: Float) {
-    IDLE(0f), LISTENING(1f), THINKING(2f), SPEAKING(3f), PROCESSING(4f)
+/** Mode numbers match VoiceHalo.h and the GTK voice page. */
+enum class SphereState(val fps: Int) {
+    IDLE(20), LISTENING(60), THINKING(30), SPEAKING(60), PROCESSING(30)
 }
 
 class SphereView @JvmOverloads constructor(
@@ -23,36 +22,65 @@ class SphereView @JvmOverloads constructor(
         setEGLContextClientVersion(2)
         preserveEGLContextOnPause = true
         setRenderer(renderer)
-        renderMode = RENDERMODE_CONTINUOUSLY
+        renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    // NOTE: do NOT destroy GL objects in onPause. With a preserved EGL
-    // context (set above), GLSurfaceView only recreates the EGL *surface*
-    // on resume — onSurfaceCreated (and therefore nativeInit) is NOT
-    // called again, so anything destroyed on pause would never be
-    // rebuilt and the sphere stays black after wake (2026-09-30 bug).
-    // There is no leak either way: a preserved context keeps its objects
-    // valid, and a lost context's objects die with it — onSurfaceCreated
-    // only ever fires for a brand-new context, which nativeInit rebuilds
-    // from scratch.
-    /** Instantaneous voice level 0..1 (mic RMS or TTS envelope). */
-    fun setLevel(level: Float) = renderer.setLevel(level)
+    private var running = false
+    private var visibleToUser = false
+    private var nextFrame = 0L
+    private var lastMode: SphereState? = null
+    private val clock = Choreographer.getInstance()
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(now: Long) {
+            if (!running || !visibleToUser) return
+            val mode = renderer.state
+            if (lastMode != mode || now + 500_000L >= nextFrame) {
+                val period = 1_000_000_000L / mode.fps
+                if (lastMode != mode || now - nextFrame >= period) nextFrame = now
+                nextFrame += period
+                lastMode = mode
+                requestRender()
+            }
+            clock.postFrameCallback(this)
+        }
+    }
 
-    fun setSphereState(state: SphereState) = renderer.setState(state.v)
+    private fun updateFrames() {
+        clock.removeFrameCallback(frame)
+        nextFrame = 0
+        if (running && visibleToUser) clock.postFrameCallback(frame)
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visibleToUser = isVisible
+        updateFrames()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        running = true
+        updateFrames()
+    }
+
+    override fun onPause() {
+        running = false
+        updateFrames()
+        // Do not delete GL objects here. EGL can preserve the context across sleep.
+        super.onPause()
+    }
+
+    fun setLevel(level: Float) { renderer.level = level }
+    fun setSphereState(state: SphereState) { renderer.state = state }
 
     private class SphereRenderer : Renderer {
-        @Volatile private var targetLevel = 0f
-        @Volatile private var level = 0f
-        @Volatile private var state = SphereState.IDLE.v
-        @Volatile private var stateTarget = SphereState.IDLE.v
-        private var startNanos = 0L
-
-        fun setLevel(l: Float) { targetLevel = l.coerceIn(0f, 1f) }
-        fun setState(s: Float) { stateTarget = s }
+        @Volatile var level = 0f
+        @Volatile var state = SphereState.IDLE
+        private var lastNanos = 0L
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             SphereNative.nativeInit()
-            startNanos = System.nanoTime()
+            lastNanos = System.nanoTime()
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -60,16 +88,9 @@ class SphereView @JvmOverloads constructor(
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            val t = (System.nanoTime() - startNanos) / 1_000_000_000f
-            // Smooth level + state so the sphere eases instead of snapping.
-            level += (targetLevel - level) * 0.25f
-            state += (stateTarget - state) * 0.08f
-            if (abs(stateTarget - state) < 0.01f) state = stateTarget
-            // Idle breathing so the sphere never looks dead.
-            val breathing = if (targetLevel < 0.02f)
-                0.06f + 0.05f * sin(t * 1.7f)
-            else 0f
-            SphereNative.nativeRender(t, (level + breathing).coerceIn(0f, 1f), state)
+            val now = System.nanoTime()
+            SphereNative.nativeRender((now - lastNanos) / 1_000_000_000f, level, state.ordinal)
+            lastNanos = now
         }
     }
 }

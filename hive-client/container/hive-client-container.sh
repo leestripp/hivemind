@@ -1,21 +1,21 @@
 #!/bin/sh
 # =============================================================================
-# HiveMind desktop client — launcher for the persistent cpp-dev container.
+# HiveMind desktop client — launcher for the persistent cpp-dev-init container.
 #
 # Runs the installed ~/.local/bin/hive-client with the container's existing GPU, Wayland,
 # PipeWire/Pulse audio and D-Bus session integration. Client settings persist
-# in cpp-dev's /home/daedalus. Launching starts the container when necessary
+# in cpp-dev-init's /home/daedalus. Launching starts the container when necessary
 # and never stops or replaces the development container.
 #
 # Optional overrides:
-#   HIVEMIND_CLIENT_CONTAINER  container name (default: cpp-dev)
+#   HIVEMIND_CLIENT_CONTAINER  container name (default: cpp-dev-init)
 #   HIVEMIND_CLIENT_BINARY     client path inside the container
 #
 # Install: cp hive-client-container.sh ~/.local/bin/hive-client-container
 # =============================================================================
 set -eu
 
-CONTAINER="${HIVEMIND_CLIENT_CONTAINER:-cpp-dev}"
+CONTAINER="${HIVEMIND_CLIENT_CONTAINER:-cpp-dev-init}"
 CLIENT="${HIVEMIND_CLIENT_BINARY:-/home/daedalus/.local/bin/hive-client}"
 
 if ! podman container exists "$CONTAINER"; then

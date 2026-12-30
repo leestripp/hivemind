@@ -107,12 +107,11 @@ private:
     std::string current_dm_agent_;  // agent whose DM is focused ("" if none)
     std::string opening_dm_agent_;  // async open: sending stays locked
     std::uint64_t dm_request_ = 0;  // rejects stale DM-open completions
-    bool restoring_selection_ = false;  // rebuild_roster reselect guard
     // Secondary-click opens actions only, never the agent DM/voice page.
     bool agent_menu_open_ = false;
 
     // ── UI callbacks ──────────────────────────────────────────────────────
-    void on_agent_selected();
+    void activate_agent_row(Gtk::ListBoxRow* row);
     void on_thread_selected();
     // Embedded voice session: ChimpFlow is probed off the GTK thread;
     // the existing DM/chat flow proceeds regardless of the result.
@@ -124,7 +123,7 @@ private:
     /// test hook drives this directly so the flow is headlessly testable.
     void attach_picked_file(const std::string& path);
 
-    bool on_send();
+    bool on_send(bool steer = false);
     void ensure_chat_tts();  // narration and Settings voice previews
     void on_new_agent();
     void show_agent_dialog(const nlohmann::json* existing);  // nullptr = create
@@ -239,6 +238,7 @@ private:
     void load_audio_attachment(Gtk::Box* holder, const nlohmann::json& att);
     void show_audio_widget(Gtk::Box* holder, const std::string& file,
                            const std::string& name);
+    void update_connection_counts();
     void set_status(const std::string& text);
 
     // Workers retain this state after the window closes. The dispatcher is
@@ -379,6 +379,11 @@ private:
     bool voice_available_ = false;
 
     Gtk::Box chat_box_{Gtk::Orientation::VERTICAL};
+    void update_usage_bar();
+    Gtk::Label usage_label_;
+    Gtk::Dialog* approval_dialog_ = nullptr;
+    std::string approval_key_;
+    void update_approval();
     Gtk::Label status_label_{""};
     Gtk::Label thread_title_;            // active thread name above the chat
     Gtk::ScrolledWindow chat_scroll_;
@@ -399,7 +404,9 @@ private:
     Gtk::Box composer_{Gtk::Orientation::HORIZONTAL};
     Gtk::Button attach_btn_;             // Phase 18: 📎 attach files
     Gtk::Entry entry_;
-    Gtk::Button send_btn_;
+    Gtk::Button send_btn_, steer_btn_{"Steer"};
+    Gtk::DropDown steer_target_;
+    std::vector<std::string> steer_tasks_;
     Gtk::Box attach_row_{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::Spinner attach_spinner_;        // visible while an upload is active
     Gtk::Label attach_label_;            // pending-attachment summary line

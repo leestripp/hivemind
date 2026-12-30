@@ -1,8 +1,14 @@
 # Skills — curated starters plus agent-owned skills
 
-Skills are Anthropic-style capability packages (`SKILL.md` plus optional
-scripts and resources). HiveMind has one simple hub action: **install a curated
-starter for every agent**. There are no per-agent enable switches.
+A skill is a `SKILL.md` file with optional scripts and resources. The hub
+installs curated starters fleet-wide. Agents also maintain shared and
+private copies. Installation and discovery are independent.
+
+For CLI teammates, `cli.features.skills` accepts `auto` (currently HiveMind),
+`hive`, `native` or `off`. Native delegates discovery to the selected CLI.
+Off hides the HiveMind skill tools. Neither choice deletes files or
+prevents independent CLI instruction discovery. The search order below
+describes HiveMind discovery. See [profile settings](cli-agents.md#roster-and-context).
 
 ## Curated starters
 
@@ -14,8 +20,8 @@ copy to each connected worker. Workers install missing copies in:
 /workspace/.agents/skills/<skill-name>/
 ```
 
-That is the shared, writable workspace tier. Every agent on the worker sees the
-starter without a restart. An offline enrolled worker receives missing starters
+That is the shared, writable workspace tier. HiveMind discovery can pick up a new
+starter on rescan. Native CLI caches follow their own lifecycle. An offline enrolled worker receives missing starters
 on reconnect, before the hub spawns its agents.
 
 These are **starting copies, not a read-only library**. Ask an agent to correct
@@ -24,7 +30,7 @@ reconnect never overwrites an existing copy, including an agent-edited one.
 The hub's `~/.local/share/hivemind/skills/` directory is only an internal
 installation cache; it is not an inventory of agents' skills.
 
-**Uninstall** removes that starter's shared workspace copies. It requires every
+Back up any edits before uninstalling. **Uninstall** removes that starter's shared workspace copies. It requires every
 enrolled worker to be online so the hub cannot silently strand copies on an
 offline machine. Private agent skills are never touched.
 

@@ -1,221 +1,96 @@
-# ⚡ HiveMind
+# HiveMind
 
 ![HiveMind](resources/banner.png)
 
-A **self-hosted team of always-on AI agents** for Linux — spread across as
-many machines as you own. Create named teammates, message them like
-colleagues, and hand off real work — they run in their own podman
-containers with sudo, remember everything, share files with each other,
-and complete their work autonomously.
+HiveMind is a self-hosted team of persistent AI teammates. Chat from the
+Linux desktop or Android, assign work across machines, and return to the
+same thread for the answer and files. Use the web console to manage the fleet.
 
-![MIT license](https://img.shields.io/badge/license-MIT-blue)
-![C++23](https://img.shields.io/badge/C%2B%2B-23-blue)
-![Platform](https://img.shields.io/badge/platform-Linux%20(Ubuntu%2026.04)-orange)
-![Version](https://img.shields.io/badge/version-1.2.12-green)
+[Documentation](docs/README.md) · [CLI setup](docs/cli-agents.md) · [HTTP API](docs/api.md) · [License](LICENSE)
 
----
+## How it works
 
-## What it does
+![Clients, HiveMind hub, worker, CLI supervisor and local tools](docs/hivemind-cli.svg)
 
-- **Persistent named agents** — each teammate is a long-lived
-  [hive-brain](https://gitlab.com/leestripp/hive-brain) agent with its own memory
-  and conversation history that survives restarts.
-- **Chat, not config** — talk to agents in threads (DMs or group threads);
-  no workflow builder required. (The 1.x node-graph engine was retired in
-  Phase 12 — threads + fan-in are the orchestration model.)
-- **A computer of their own** — agents work inside rootless **podman
-  containers** as user `hive` with passwordless sudo: they `apt install`
-  whatever CLI tools the job needs. Shared company `/workspace` volume +
-  private `/home/hive` per agent.
-- **Teamwork** — agents discover, message and delegate to each other
-  (`list_agents` / `message_agent` / `create_agent` tools), and deliver
-  files to each other across machines with `send_file` — an agent on a
-  remote rig drops finished work straight into the company workspace.
-  A chief-of-staff agent can run the whole team.
-- **Agents send files to chat** — the `attach_file` tool copies any
-  workspace artifact into the thread's attachment store and it lands as
-  a normal chat attachment (images/videos render inline).
-- **Autonomous execution** — valid tool calls run immediately under the
-  agent's configured runtime identity, including package installation and
-  other work permitted by its container or host account. Execution and exec
-  logs remain available for inspection; they do not pause work for review.
-- **Distributed workers** (`hive-worker`) — enroll any Linux machine and
-  assign agents to it: their containers, exec and screen sessions run on
-  that machine over a persistent, auto-reconnecting WebSocket channel.
-  Enroll with `hive-server enroll-worker <name>` (key shown once), run
-  `hive-worker --server wss://<server> --key hmwk_… --name <name>`
-  on the remote host (TLS via the HAProxy edge; `ws://<server>:8423`
-  direct also works on a trusted LAN), then set the agent's `worker`
-  field. Live status on
-  the web **Workers** page, and per-machine CPU/memory/disk graphs on
-  **System**. Agents on the same rig share one `/workspace`
-  (per-rig company drive), so they can collaborate on the same project
-  files; `send_file` moves files between rigs and the server.
-- **On-demand desktops** — click the client's **Computer** button and the
-  agent's container spins up a full desktop (Xvfb + x11vnc + noVNC +
-  Chromium) in seconds; walk away and it auto-sleeps after
-  `HIVEMIND_SCREEN_IDLE_MIN` (default 15) viewer-less minutes, reclaiming
-  ~350–700 MB of RAM per idle agent. Works for local *and* worker-hosted
-  agents (tunneled through the worker channel).
-- **Routines, event triggers & skills** — scheduled prompts ("watch this,
-  ping me daily") fired by a 30 s scheduler tick; durable one-shot
-  `agent_idle` triggers that wake a watcher when another agent has finished
-  all live, queued, and managed background work; and curated starter skills
-  installed once for every agent. Agents own and edit their private and shared
-  workspace skills themselves.
-- **Voice-enabled native GTK4 client** (`hive-client`) — ONE desktop app
-  for roster/avatars, threads, live chat, rich media, agent management and
-  integrated ChimpFlow voice. Selecting an agent opens its voice page beside
-  the existing DM; **Back** returns to Agents/Threads. It supports per-agent
-  voices, Play-button narration on agent bubbles (including Inbox), a
-  page-scoped **Super+Alt+Backspace** Talk shortcut and live ChimpFlow health.
-  There is no separate desktop voice executable or launcher. Plus the **web
-  dashboard**:
-  Agents, Tasks, Files, Skills,
-  Secrets, Models, Workers, API keys, Settings.
-- **Android app** (`hive-android`) — pick an agent from the info-card
-  roster and just talk: Jarvis-style voice-reactive sphere, hands-free
-  takes (on-device streaming STT, no silence cutoffs), replies spoken
-  sentence-by-sentence as the agent streams (queued TTS, per-agent
-  voices), inbox items read out at idle. Plus a full **text chat** with
-  the thread's history and rich media: pinch-zoom image viewer,
-  fullscreen video player, and audio attachments as tap-to-play cards
-  that open a fullscreen player with an OpenGL ES waveform visualizer
-  driven by the actual audio. See docs/android.md.
-- **Any model** — providers/models live in HiveMind's own store
-  (`llm.db`, managed on the web Models page) and are injected into agents
-  at spawn; pick per agent. No vendor lock-in.
+- **`hive-server`** stores conversations, unread marks, queued deliveries,
+  routines, roster settings, vault grants and worker registrations.
+- **`hive-worker`** connects out to the hub over one authenticated WebSocket.
+  It manages rootless Podman containers, a shared workspace and per-agent homes.
+- **`hive-agent`** supervises a local Codex, Icarus or Kimi Code process in
+  the workspace. The CLI runs the model and tool loop and owns native history.
+  HiveMind supplies communication, attachments, shared knowledge, skills and
+  other tools through a local MCP bridge.
+- **`hive-client`** combines GTK chat, media, remote screens and ChimpFlow voice.
+  **[Android](hive-android/README.md)** offers voice and text. **Send** queues a
+  message. **Steer** adds guidance to a specific running turn when supported.
+  **Stop** requests cancellation. Leaving a thread never redirects a reply.
 
-## Why there is no command-approval system
+Choose Codex, Icarus or Kimi Code for each agent. Sign in on its worker.
+The desktop, Android and web editors manage [model, thinking and permissions](docs/cli-agents.md#agent-settings).
+Older agents without a CLI profile stay inactive until configured.
 
-HiveMind is an **agent harness for autonomous work**, not an interactive
-command-permission system. A queue of individual commands works against that
-purpose: unattended tasks stall until someone clicks **Approve**, and a person
-reviewing an isolated command cannot reliably infer the agent's whole plan or
-make a meaningful risk decision. Command-pattern rules have the same problem —
-they guess at intent from text while creating maintenance work and false
-confidence. They do not add a dependable security boundary.
+## Build on Linux
 
-The meaningful decision is made when the user chooses the agent's runtime,
-machine, account, and access. After that, a valid tool call should run and the
-agent should finish its work. Execution and audit logs remain available for
-inspection without becoming checkpoints that interrupt the work.
+Example packages for Ubuntu 26.04 with CMake 3.28+, C++23 and Ninja
 
-> **Your hardware, your choice, your responsibility.** HiveMind does not decide
-> how much access you should grant. Linux already provides enforceable
-> safeguards: per-user and group permissions, sudoers rules, capabilities,
-> namespaces, resource controls, and firewalls. Use dedicated restricted users
-> or the supplied rootless podman containers when you want isolation, and tighten
-> those controls to suit your machine and risk tolerance. Container or host
-> selection is explicit configuration; HiveMind will not repeatedly ask you to
-> acknowledge that choice.
+```sh
+sudo apt install -y git cmake ninja-build g++ pkg-config nlohmann-json3-dev \
+    sqlite3 libsqlite3-dev libssl-dev libcurl4-openssl-dev libpng-dev \
+    libjpeg-dev libpoppler-cpp-dev libgtkmm-4.0-dev libgstreamer1.0-dev \
+    libepoxy-dev libpipewire-0.3-dev podman
 
-## Quick start (Ubuntu 26.04)
-
-```bash
-# 1. System packages
-sudo apt install -y cmake g++ nlohmann-json3-dev \
-    sqlite3 libsqlite3-dev libssl-dev libpng-dev libpoppler-cpp-dev \
-    libgtkmm-4.0-dev podman   # no libcurl — OmniNet is the only HTTP stack
-
-# 2. Configure & build
-cmake -S . -B build
-cmake --build build -j$(nproc)
-
-# 3. Run
-./build/hive-server/hive-server    # hub on :8421
-./build/hive-client/hive-client    # native chat + integrated voice client
-# or the web UI: xdg-open http://localhost:8421/
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOMNINET_AUTO_UPDATE=OFF
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
 ```
 
-CMake fetches [hive-brain](https://gitlab.com/leestripp/hive-brain) (agent
-engine) and [OmniNet](https://gitlab.com/leestripp/omninet) (HTTP server)
-automatically.
+CMake checks for CURL at configure time. HiveMind uses OmniNet for HTTP
+and WebSockets. Set `-DOMNINET_LOCAL=/path/to/omninet` to use an existing
+checkout. Install `libwebkitgtk-6.0-dev` for embedded noVNC. Use
+`-DHIVEMIND_BUILD_CLIENT=OFF` for a headless build. The single `hive-agent`
+binary supports all three engines. Build Android separately with [Gradle](docs/android.md).
 
-### Models
+## Start one teammate locally
 
-LLM providers, models, and provider credentials are **hub-owned** in
-`~/.local/share/hivemind/llm.db`. Manage them through `/api/providers`
-and `/api/models`; blank agent model means the hub default. Explicit model names on agent
-create/patch must resolve in that registry; unknown names are rejected
-with HTTP 400 rather than spawning an agent that cannot dispatch. At dispatch,
-the hub resolves the effective provider/model and injects an `llm` block
-into the task frame. The worker relays that configuration to hive-agent,
-which applies it before the turn with `explicit_model_wins`. Protect the
-hub database/backups and keep worker transport authenticated and encrypted
-off-host: resolved task configuration includes the provider API key.
+1. Build the agent image with the chosen CLI inside it. Follow the
+   [image and profile instructions](docs/cli-agents.md#operator-setup).
+   The worker and Podman commands should run as the same non-root user.
+2. Enroll a worker once and start the hub from the repository root.
 
-## Layout
+   ```sh
+   ./build/hive-server/hive-server enroll-worker local
+   ./build/hive-server/hive-server
+   ```
 
-```
-hive-server/   C++23 + OmniNet server: roster, threads, messaging,
-               routines, containers, worker channel, web UI (web/dist)
-hive-agent/    the agent runtime itself (runs in worker containers)
-hive-client/   Single GTK4/gtkmm4 desktop client — chat, rich media and
-               integrated ChimpFlow voice (hive-client/voice/)
-hive-android/  Android client — NDK GL sphere, on-device STT, streaming
-               TTS, inbox watch, text chat with media viewers + GL audio
-               player (docs/android.md)
-hive-worker/   Remote executor daemon — runs agent containers on other
-               machines, driven over a WebSocket channel (Phase 30)
-haproxy/       Sanitized HAProxy edge backup (placeholders; no private keys)
-*/tests/       per-app ctest suites
-```
+   Save the worker key from enrollment and the separate first-run master
+   key securely. The default hub endpoints listen on loopback.
+3. In another terminal, save the enrollment key alone in
+   `~/.config/hivemind/worker.key` with mode 0600.
 
-## Security
+   ```sh
+   ./build/hive-worker/hive-worker --server ws://127.0.0.1:8423 \
+       --key-file ~/.config/hivemind/worker.key --name local
+   ```
 
-- Bearer API keys (SHA-256 hashed at rest; master key shown once at first run)
-- TLS via HAProxy + Let's Encrypt in front; server binds localhost-only
-- Edge proxy: HAProxy only — nginx is unsafe/deprecated for this
-  deployment (see docs/deploy.md)
-- Brute-force: fail2ban bans after 5 failed keys + HAProxy rate limiting
-  (verified live — see docs/deploy.md §4b)
-- Workers authenticate over `wss://` with per-worker keys; TLS verified
-  (OmniNet client enforces cert verification against the system CA)
-- Agent sandboxes: rootless podman containers; workspace writes are path-confined
-  (send_file destinations can't escape the company drive)
+4. Open [the console](http://127.0.0.1:8421/) with the hub key. Create a
+   teammate on `local`, select an engine, provision the CLI login inside
+   its runtime account and check readiness. Start `./build/hive-client/hive-client`,
+   connect to the hub HTTP endpoint, and open a thread with the teammate.
 
-## API sketch
+For a remote hub, use [the deployment guide](docs/deploy.md). Keep the
+worker channel behind TLS. The worker appends `/api/workers/channel` to
+its server URL. A local CLI process can still call an external model.
+[Local verification](docs/cli-agents.md#local-verification) uses simulated
+providers for the native smoke test.
 
-```
-POST/GET/PATCH/DELETE /api/agents[/:id]
-POST/GET/DELETE       /api/threads[/:id]      GET/POST …/messages
-POST                  /api/threads/:id/attachments      user/agent file attachments
-GET  /api/threads/:id/activity                live turn state
-POST/GET/DELETE       /api/routines[/:id]     POST …/:id/run
-GET/POST/DELETE       /api/agents/:id/skills[/name]          local (agent-owned) skills
-GET/DELETE            /api/skills[/name]                     installed curated starters
-GET                   /api/skills/registry                   curated starter catalog
-POST                  /api/skills/install                    install by catalog name for all agents
-GET/POST/DELETE       /api/secrets[/name]                    secret broker (write-only values)
-GET/POST              /api/agents/:id/container/{status,start,stop,exec}
-GET/DELETE            /api/workers[/:name]                   worker registry
-GET/POST              /api/agents/:id/screen/{status,start,stop,password}
-GET                   /screen/:agentid/…  + /screen/:agentid/ws   noVNC proxy
-GET                   /api/files/download?path=[&worker=]           attachment/file download
-GET                   /api/models           union of connected workers' catalogs
-```
+## Trust and data
 
-## Documentation
+Teammates execute tools autonomously. Containers share files on their worker
+and have sudo inside the container. Only enable [host agents](docs/host-agents.md)
+on a trusted rig where full host privileges are acceptable. Treat CLI homes,
+workspace state, messages, vault grants and hub backups as sensitive. A
+feature switch changes tool availability and leaves stored data in place.
 
-| Doc | Contents |
-|---|---|
-| `docs/api.md` | REST API reference (auth, roster, threads, routines, skills, containers, models) |
-| `docs/deploy.md` | Remote deployment — droplet/VPS, systemd, HAProxy TLS, lockdown |
-| `AGENTS.md` | Roster agent concepts — memory, avatars, cascade delete, tools |
-| `docs/skills.md` | Curated starters and agent-owned workspace/private skills |
-| `docs/client.md` | Voice-enabled GTK4 client — chat, narration, dialogs, menus, theming |
-| `hive-client/voice/README.md` | Embedded voice module — ChimpFlow, PipeWire, build/runtime and tests |
-| `docs/voice-global-shortcuts.md` | XDG/GNOME voice key contract, giomm callback trap, safety and diagnosis |
-| `docs/android.md` | Android app — sphere, on-device STT, streaming TTS, inbox watch, chat + media |
-| `docs/web.md` | Web dashboard — pages, stack, adding a page |
-| `docs/containers.md` | Podman sandboxing |
-| `docs/hive-worker.md` | Distributed workers — enroll, channel protocol, exec/screen ops |
-| `docs/computer-use.md` | Live screen share (Xvfb/noVNC) design |
-| `docs/design.md` | Architecture deep-dive |
-
-See `docs/api.md` for the endpoint reference.
-
-Current release line: **1.2.x** (latest tag `1.2.12`) — distributed GPU
-workers, hub-owned model registry, secrets broker, User Inbox, integrated
-desktop/Android voice, and native rich-media clients.
+See [the contributor rules](AGENTS.md) and [refactor record](plan.md) before
+changing the worker protocol or CLI adapters.

@@ -72,27 +72,20 @@ object Prefs {
             .apply()
     }
 
-    // Read other apps' notifications aloud (SMS, missed calls) — needs
-    // the system Notification Access grant; the app prompts for it.
-    // Default ON (2026-10-01): silent until the user grants, and the
-    // Settings toggle / startup prompt route them there.
-    private const val KEY_NOTIFY_ANNOUNCE = "notify_announce"
+    // Notification sharing is independent of voice. Preserve existing opt-outs.
+    private const val KEY_NOTIFY_RELAY = "notify_announce"
 
-    fun notifyAnnounce(ctx: Context): Boolean =
+    fun notifyRelay(ctx: Context): Boolean =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .getBoolean(KEY_NOTIFY_ANNOUNCE, true)
+            .getBoolean(KEY_NOTIFY_RELAY, false)
 
-    fun setNotifyAnnounce(ctx: Context, on: Boolean) {
+    fun setNotifyRelay(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_NOTIFY_ANNOUNCE, on)
+            .putBoolean(KEY_NOTIFY_RELAY, on)
             .apply()
     }
 
-    // Which agent receives relayed phone notifications (Settings
-    // picker). THREE states: "" = never chosen → the service resolves
-    // the default agent (Scout, the PA) once and caches it; a real
-    // agent id = explicit choice; OPT_OUT = the user picked
-    // "(not shared)" — local announce only, never push.
+    // Sharing requires an explicit agent selection.
     const val OPT_OUT = "-"
     private const val KEY_NOTIFY_AGENT = "notify_agent"
 

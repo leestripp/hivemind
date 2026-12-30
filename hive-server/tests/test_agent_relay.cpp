@@ -38,12 +38,11 @@ public:
     ChatService* chat = nullptr;  // B2: reentrancy hook
     std::string reenter_agent;    // B2: reenter try_dispatch mid-dispatch
     bool reentering = false;
-    std::string dispatch(const RosterAgent& agent,
+    bool dispatch_cli(const RosterAgent& agent,
                          const std::string& thread_id,
-                         const std::string& text) override {
+                         const std::string& text, const std::string& tid) override {
         if (!throw_on.empty() && text.find(throw_on) != std::string::npos)
             throw std::runtime_error("simulated poison dispatch");
-        std::string tid = "mock-task-" + std::to_string(++next);
         dispatches.push_back({agent.id, thread_id, tid, text});
         // B2: simulate the concurrent caller that passed the idle check
         // before the winner claimed the turn — old code double-dispatched
@@ -54,7 +53,7 @@ public:
             chat->on_agent_ready(agent.id);   // public try_dispatch entry
             reentering = false;
         }
-        return tid;
+        return true;
     }
     const Dispatch* find(const std::string& agent_id,
                          const std::string& thread_id) const {
@@ -120,9 +119,9 @@ int main() {
 
     const std::string wkey = wstore.enroll("testrig");
     (void)wkey;
-    auto chief = agents.create_agent("Chief", "", "", "", "",
+    auto chief = agents.create_agent("Chief", "", "", "",
                                      "testrig");
-    auto honey = agents.create_agent("Honey", "", "", "", "",
+    auto honey = agents.create_agent("Honey", "", "", "",
                                      "testrig");
 
     // User DM with Chief (kind "dm", one agent).
@@ -192,7 +191,7 @@ int main() {
     //    1=user turn, 2=Honey pair, 3=relay wake. Phase 66b: the pair
     //    fan-in to Chief is SUPPRESSED when the relay fires (single
     //    wake path — the old dispatch #4 was the 2026-09-25 duplicate).
-    chat.complete_turn("mock-task-3", "Honey says 42 units shipped.", "");
+    chat.complete_turn(hub.dispatches.at(2).task_id, "Honey says 42 units shipped.", "");
     assert(hub.dispatches.size() == 3);
 
     // 6) One-shot: a SECOND Honey pair-turn reply must NOT mirror again.
@@ -422,12 +421,11 @@ int main() {
     assert(chat.unread_for_user(pair_tid) == 1 &&
            "one agent reply after the mark = one unread");
     // No mark at all → every non-user message counts (first-run
-    // truth). The user-inbox thread is never user-marked in this test.
-    const std::string inbox_tid =
-        chat.post_user_inbox_message(chief.id, "inbox probe for unread");
-    assert(!chat.read_mark(inbox_tid, "user").has_value());
-    assert(chat.unread_for_user(inbox_tid) >= 1 &&
-           "never-viewed thread counts all non-user messages");
+    // truth). A newly-created group has no user mark.
+    const auto unseen = threads.create_thread("Unseen", "group", {chief.id, honey.id});
+    threads.add_message(unseen.id, "agent", chief.id, "unread probe");
+    assert(!chat.read_mark(unseen.id, "user").has_value());
+    assert(chat.unread_for_user(unseen.id) == 1);
     // 13) 2026-10-04 (Plan.md): source-typed wakes render the right
     //     header AND the voice channel hint. The voice hint moved
     //     server-side from the Android OUTGOING_PREFIX — it rides the

@@ -32,13 +32,15 @@ public:
     ChatService(AgentStore& agents, ThreadStore& threads, HubRouter& hub,
                 hivemind::DeliveryStore& deliveries)
         : agents_(agents), threads_(threads), hub_(hub),
-          deliveries_(deliveries) { start_watchdog(); }
+          deliveries_(deliveries) { restore_cli(); start_watchdog(); }
     ~ChatService();
 
     void set_trigger_store(TriggerStore* store) { triggers_ = store; }
 
     struct LiveTurn {
         std::string task_id;
+        uint64_t sequence = 0;
+        std::string error_code;
         std::string thread_id;
         std::string agent_id;
         std::string agent_name;
@@ -59,6 +61,7 @@ public:
         bool stall_notified = false;
         bool done = false;
         bool cancelling = false;
+        bool can_steer = false;
         // Phase 52: partial already posted to the thread (cancel /
         // watchdog flush) — guards against double-posting.
         bool partial_flushed = false;
@@ -116,8 +119,7 @@ public:
     /// from every agent's, so the user viewing a thread in the client
     /// can never flip an agent-addressed delivery's read receipt
     /// (delivery_is_read consults only the target agent's mark).
-    /// For messages addressed TO the user (user-inbox thread), this
-    /// mark IS the "read by me" state. No-op on empty threads.
+    /// No-op on empty threads.
     void user_mark_read(const std::string& thread_id);
     /// Unread count for the human user: non-user messages newer than
     /// the "user" read mark. No mark yet → every non-user message
@@ -130,15 +132,6 @@ public:
     std::vector<hivemind::Delivery> deliveries_list(
         const std::string& agent_id, const std::string& state, int limit);
 
-    /// Agent -> human direct message (Phase 44): posts to the singleton
-    /// User Inbox thread (kUserThreadId) as sender_kind="agent". NO
-    /// fan_in, NO dispatch — the inbox has zero agent participants, so
-    /// nothing an agent writes there can trigger another turn. This is
-    /// the loop-safe channel for agent-to-user output.
-    /// Throws std::invalid_argument for an unknown sender agent.
-    std::string post_user_inbox_message(const std::string& sender_id,
-                                        const std::string& body);
-
     /// Proactive nudge (gap analysis): sender_kind="system", fanned in.
     std::string post_nudge(const std::string& thread_id,
                            const std::string& body);
@@ -150,7 +143,12 @@ public:
                                  const std::string& body);
 
     // -- HubRouter callbacks (worker channel events) --------------------
-    void append_delta(const std::string& task_id, const std::string& text);
+    void restore_cli();
+    bool owns_turn(const std::string& task, const std::string& agent, const std::string& worker,
+                   const std::string& thread = "");
+    void acknowledge(const std::string& task, const std::string& stage, const std::string& code);
+    bool append_delta(const std::string& task_id, const std::string& text,
+                      uint64_t sequence = 0, bool snapshot = false);
     void note_progress(const std::string& task_id, const std::string& kind,
                        const std::string& tool = "",
                        const std::string& detail = "");
@@ -186,12 +184,6 @@ public:
     void complete_turn(const std::string& task_id, const std::string& body,
                        const std::string& error,
                        const std::string& attachments_json = "[]",
-                       // Restart recovery (Phase 39 H2): hub restarts wipe
-                       // LiveTurns, so a completing task is unknown. The
-                       // frame still carries thread_id/agent_id — post the
-                       // reply to the thread instead of dropping it.
-                       const std::string& frame_thread_id = "",
-                       const std::string& frame_agent_id = "",
                        // Phase 64: per-turn agent stats (tokens, cache,
                        // iterations) — stored on the posted message.
                        const std::string& stats_json = "");
@@ -265,7 +257,7 @@ private:
     // were volatile. Every wake is now a DeliveryStore row — busy
     // receivers simply stay 'queued' until try_dispatch finds the agent
     // idle (complete_turn / on_agent_ready / watchdog hooks), hub
-    // restarts requeue orphans on boot, and wake TTL expiry is a visible
+    // restarts resume claimed turns on boot, and wake TTL expiry is a visible
     // 'expired' state instead of a silent drop.
     /// True while the agent has any live (not done, not cancelling)
     /// turn in any thread. Caller holds m_.
@@ -310,10 +302,8 @@ private:
     // progress is reported and a quiet turn earns one visible warning per
     // active period. Explicit cancels still get bounded retirement, and
     // relay/read-mark TTLs still expire. Env: HIVEMIND_STALL_NOTIFY_S
-    // (default 300s, 0 disables notifications only). cancelled_tasks_
-    // tombstones still guard explicit-cancel completion races.
+    // (default 300s, 0 disables notifications only).
     std::thread watchdog_;
-    std::unordered_set<std::string> cancelled_tasks_;
     void start_watchdog();
     void watchdog_loop();
     static int stall_notify_s();   // env HIVEMIND_STALL_NOTIFY_S, def 300

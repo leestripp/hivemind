@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <deque>
 #include "hivemind/WorkerChannel.h"
+#include "hivemind/CliProfile.h"
 #include <set>
 #include "hivemind/WorkerStore.h"
 #include "hivemind/AgentStore.h"
@@ -56,6 +57,8 @@ void WorkerChannel::start() {
 // minutes) must not hold the channel mutex, or every other worker's
 // connect/send wedges behind it (dev-rig incident, 2026-08-30).
 struct WorkerConn {
+    int protocol = 0;
+    json engines = json::array();
     OmniNet::WebSocket::Connection* ws = nullptr;   // owned by handler scope
     std::mutex qm;
     std::condition_variable qcv;
@@ -94,6 +97,14 @@ std::vector<std::string> WorkerChannel::connected_workers() const {
     out.reserve(conns_.size());
     for (auto& [n, c] : conns_) out.push_back(n);
     return out;
+}
+
+bool WorkerChannel::supports_cli(const std::string& worker, const json& profile) const {
+    if (!hivemind::cli::active(profile)) return false;
+    std::lock_guard lk(m_);
+    const auto it = conns_.find(worker);
+    return it != conns_.end() && it->second->protocol >= hivemind::cli::kProtocol &&
+        hivemind::cli::supported(it->second->engines, profile.at("engine"));
 }
 
 bool WorkerChannel::is_online(const std::string& name) const {
@@ -190,7 +201,13 @@ void WorkerChannel::handle(Connection& ws) {
                 ws.close();
                 return;
             }
-            if (frame.value("proto", 0) != kProto) {
+            auto versions = frame.value("versions", json::array({frame.value("proto", 0)}));
+            int protocol = 0;
+            if (versions.is_array())
+                for (const auto& version : versions)
+                    if (version == hivemind::cli::kProtocol)
+                        protocol = std::max(protocol, version.get<int>());
+            if (!protocol) {
                 ws.sendText(json{{"op","error"},{"error","protocol mismatch"},
                                  {"server_proto",kProto}}.dump());
                 ws.close();
@@ -198,11 +215,9 @@ void WorkerChannel::handle(Connection& ws) {
             }
             st->name = frame.value("worker", "");
             st->key  = frame.value("key", "");
-            // Legacy hello "models"/"default_model" fields are accepted
-            // and ignored: the hub's llm.db is authoritative for all workers.
             const std::string caps =
                 frame.contains("caps") ? frame["caps"].dump() : "{}";
-            auto worker = store_.validate(st->key, caps, kProto);
+            auto worker = store_.validate(st->key, caps, protocol);
             if (!worker || worker->name != st->name) {
                 ws.sendText(R"({"op":"error","error":"bad worker key"})");
                 ws.close();
@@ -211,6 +226,9 @@ void WorkerChannel::handle(Connection& ws) {
             st->authed = true;
             st->conn = std::make_shared<WorkerConn>();
             st->conn->ws = &ws;
+            st->conn->protocol = protocol;
+            if (frame.contains("caps") && frame["caps"].is_object())
+                st->conn->engines = frame["caps"].value("cli_engines", json::array());
             {
                 std::lock_guard lk(m_);
                 conns_[st->name] = st->conn;   // replaces any stale conn
@@ -218,7 +236,7 @@ void WorkerChannel::handle(Connection& ws) {
             std::cerr << "[workers] " << st->name << " connected\n";
             // welcome goes out BEFORE the writer starts (single-writer rule)
             ws.sendText(json{{"op","welcome"},{"worker",st->name},
-                             {"proto",kProto}}.dump());
+                             {"proto",protocol}}.dump());
             st->conn->writer = std::thread(worker_writer, st->conn);
             if (on_worker_online) {
                 // Reconcile off the handler thread — pushes block on acks.
@@ -233,7 +251,7 @@ void WorkerChannel::handle(Connection& ws) {
         // ── authed frames ──────────────────────────────────────────────
         const std::string op = frame.value("op", "");
         if (op == "heartbeat") {
-            store_.validate(st->key);   // touches last_seen
+            store_.validate(st->key, "", st->conn->protocol);   // touches last_seen
             if (on_heartbeat) {
                 try { on_heartbeat(st->name, frame.value("agents",
                                         nlohmann::json::object())); }

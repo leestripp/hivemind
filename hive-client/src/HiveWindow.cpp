@@ -1,4 +1,6 @@
 #include "HiveWindow.h"
+#include "CliEditor.h"
+#include "UsageBar.h"
 #include "AttachmentUpload.h"
 #include "AudioCommon.h"
 #include "AudioPlayback.h"
@@ -1123,13 +1125,11 @@ HiveWindow::HiveWindow() {
 
     roster_list_.set_selection_mode(Gtk::SelectionMode::SINGLE);
     threads_list_.set_selection_mode(Gtk::SelectionMode::SINGLE);
+    // Focus and selection can change during popup dismissal, list rebuilds
+    // and keyboard navigation. Only activation opens a conversation.
+    roster_list_.set_activate_on_single_click(true);
     roster_list_.signal_row_activated().connect(
-        [this](Gtk::ListBoxRow*) { on_agent_selected(); });
-    roster_list_.signal_row_selected().connect(
-        [this](Gtk::ListBoxRow* row) {
-            if (restoring_selection_ || !row) return;
-            on_agent_selected();
-        });
+        [this](Gtk::ListBoxRow* row) { activate_agent_row(row); });
     threads_list_.signal_row_selected().connect(
         [this](Gtk::ListBoxRow*) { on_thread_selected(); });
 
@@ -1216,6 +1216,12 @@ HiveWindow::HiveWindow() {
     composer_.set_spacing(6);
     composer_.append(attach_btn_);
     composer_.append(entry_);
+    steer_target_.set_visible(false);
+    steer_btn_.set_sensitive(false);
+    steer_btn_.set_tooltip_text("Guide the active turn with text. Send queues a separate message.");
+    steer_btn_.signal_clicked().connect([this] { on_send(true); });
+    composer_.append(steer_target_);
+    composer_.append(steer_btn_);
     composer_.append(send_btn_);
 
     thread_title_.add_css_class("heading");
@@ -1227,6 +1233,16 @@ HiveWindow::HiveWindow() {
     chat_box_.append(chat_scroll_);
     chat_box_.append(attach_row_);
     chat_box_.append(composer_);
+    usage_label_.set_halign(Gtk::Align::FILL);
+    usage_label_.set_xalign(0);
+    usage_label_.set_margin_start(10);
+    usage_label_.set_margin_end(10);
+    usage_label_.set_margin_bottom(6);
+    usage_label_.set_wrap(true);
+    usage_label_.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    usage_label_.add_css_class("caption");
+    usage_label_.set_visible(false);
+    chat_box_.append(usage_label_);
 
     // The chat stays mounted on the right. Only the left child switches
     // between the existing Agents/Threads sidebar and an embedded VoiceView.
@@ -1571,6 +1587,81 @@ void HiveWindow::run_async(std::function<void()> work) {
     }).detach();
 }
 
+void HiveWindow::update_approval() {
+    for (const auto& agent : agents_) {
+        auto status = agent.value("cli_status",json::object());
+        if (!status.contains("approval")) continue;
+        auto prompt = status.at("approval");
+        auto key = prompt.value("task","") + ":" + prompt.value("id","");
+        if (approval_key_ == key) return;
+        if (approval_dialog_) approval_dialog_->destroy();
+        approval_key_ = key;
+        auto* dialog = Gtk::make_managed<Gtk::Dialog>();
+        approval_dialog_ = dialog;
+        auto title = agent.value("name","Agent") + " requests approval";
+        dialog->set_title(title);
+        install_dialog_titlebar(*dialog, title);
+        dialog->set_transient_for(*this);
+        dialog->set_modal(true);
+        dialog->add_button("Deny", Gtk::ResponseType::CANCEL);
+        dialog->add_button("Allow once", Gtk::ResponseType::OK);
+        dialog->set_default_response(Gtk::ResponseType::CANCEL);
+        auto* label = Gtk::make_managed<Gtk::Label>(prompt.value("detail",""));
+        label->set_margin(16);
+        label->set_wrap(true);
+        label->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+        label->set_max_width_chars(60);
+        label->set_selectable(true);
+        auto* scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
+        scroll->set_min_content_width(420);
+        scroll->set_min_content_height(180);
+        scroll->set_child(*label);
+        dialog->get_content_area()->append(*scroll);
+        dialog->signal_response().connect([this,dialog,id=agent.value("id",""),prompt](int response){
+            approval_dialog_ = nullptr;
+            bool approved = response == Gtk::ResponseType::OK;
+            run_async([async=async_,id,prompt,approved]{async->api.answer_approval(id,prompt,approved);});
+            dialog->destroy();
+        });
+        dialog->present();
+        return;
+    }
+    approval_key_.clear();
+    if (approval_dialog_) {
+        approval_dialog_->destroy();
+        approval_dialog_ = nullptr;
+    }
+}
+
+void HiveWindow::update_usage_bar() {
+    update_approval();
+    auto ids = json::array();
+    if (!current_thread_.empty()) {
+        if (!current_dm_agent_.empty()) ids.push_back(current_dm_agent_);
+        else for (const auto& thread : threads_)
+            if (thread.value("id", "") == current_thread_)
+                ids = thread.value("agent_ids", json::array());
+    }
+    UsageBar bar;
+    auto now = std::time(nullptr);
+    for (const auto& agent : agents_) {
+        if (std::find(ids.begin(), ids.end(), agent.value("id", "")) == ids.end()) continue;
+        try { bar.add(agent, now); }
+        catch (const json::exception&) {}  // optional, mixed-version telemetry
+    }
+    if (usage_label_.get_label().raw() != bar.markup)
+        usage_label_.set_markup(bar.markup);
+    if (usage_label_.get_tooltip_text().raw() != bar.detail)
+        usage_label_.set_tooltip_text(bar.detail);
+    usage_label_.set_visible(!bar.markup.empty());
+}
+
+void HiveWindow::update_connection_counts() {
+    set_status("Connected — " + std::to_string(agents_.size()) +
+               (agents_.size() == 1 ? " agent, " : " agents, ") +
+               std::to_string(threads_.size()) + (threads_.size() == 1 ? " thread" : " threads"));
+}
+
 void HiveWindow::set_status(const std::string& text) {
     status_label_.set_text(text);
 }
@@ -1602,9 +1693,7 @@ void HiveWindow::refresh_all() {
                     if (auto* row = threads_list_.get_row_at_index(0))
                         threads_list_.select_row(*row);
                 }
-                set_status("Connected — " +
-                           std::to_string(agents_.size()) + " agents, " +
-                           std::to_string(threads_.size()) + " threads");
+                update_connection_counts();
             });
         }
         async->dispatcher.emit();
@@ -1633,14 +1722,9 @@ void HiveWindow::refresh_threads() {
                 if (sig == threads_sig_) return;
                 threads_sig_ = std::move(sig);
                 threads_ = std::move(arr);
-                // Phase 44: pin the User Inbox (kind "user") to the TOP —
-                // it is the agent-to-human channel and must always be
-                // visible above the churn of agent threads.
-                std::stable_sort(threads_.begin(), threads_.end(),
-                    [](const json& a, const json& b) {
-                        return a.value("kind", "") == "user" &&
-                               b.value("kind", "") != "user";
-                    });
+                if (status_label_.get_text().raw().starts_with("Connected — "))
+                    update_connection_counts();
+                std::erase_if(threads_.get_ref<json::array_t&>(), [](const json& t) { return t.value("kind","")=="user"; });
                 if (!current_dm_agent_.empty()) {
                     bool dm_still_exists = false;
                     for (const auto& t : threads_) {
@@ -1721,6 +1805,20 @@ void HiveWindow::poll_chat() {
                 // handler (fires once the new bubbles are laid out).
                 bool busy = act.value("busy", false);
                 thread_busy_ = busy;
+                std::vector<std::string> ids;
+                std::vector<Glib::ustring> names;
+                for (auto& turn : act.value("turns", json::array())) {
+                    if (!turn.value("can_steer", false)) continue;
+                    ids.push_back(turn.at("task_id").get<std::string>());
+                    names.emplace_back(turn.value("agent_name", "?"));
+                }
+                if (ids != steer_tasks_) {
+                    steer_tasks_ = std::move(ids);
+                    steer_target_.set_model(Gtk::StringList::create(names));
+                    steer_target_.set_selected(0);
+                    steer_target_.set_visible(names.size() > 1);
+                    set_composer_enabled(!tid.empty());
+                }
                 if (busy) {
                     std::string who;
                     for (auto& t : act.value("turns", json::array()))
@@ -1763,6 +1861,7 @@ void HiveWindow::poll_roster() {
                     sig += a.value("id", "") + ":" +
                            (a.value("busy", false) ? "1" : "0") + ":" +
                            a.value("state", "") + ":" +
+                           a.value("name", "") + ":" + a.value("cli", json::object()).dump() + ":" +
                            a.value("worker", "") + ";";
                 }
                 sig += "|";
@@ -1770,10 +1869,13 @@ void HiveWindow::poll_roster() {
                     sig += w.value("name", "") + ":" +
                            (w.value("online", false) ? "1" : "0") + ";";
                 }
+                agents_ = std::move(arr);
+                update_usage_bar();  // also age out quotas when roster state is unchanged
                 if (sig == roster_sig_) return;
                 roster_sig_ = sig;
-                agents_ = arr;
                 workers_ = warr;
+                if (status_label_.get_text().raw().starts_with("Connected — "))
+                    update_connection_counts();
                 rebuild_roster();
             });
         }
@@ -1929,14 +2031,13 @@ void HiveWindow::rebuild_roster() {
             row->set_child(*row_box);
             row->set_data("agent_id", new std::string(a.value("id", "")),
                           [](void* p) { delete static_cast<std::string*>(p); });
-            // Right-click opens ONLY the context menu. Claim the sequence
-            // during capture so GtkListBox never selects the row and opens
-            // the DM / embedded voice page underneath the popover.
+            // Claim secondary clicks before GtkListBox handles the gesture.
+            // The controller owns this callback, so avoid a reference cycle.
             auto rc = Gtk::GestureClick::create();
             rc->set_button(GDK_BUTTON_SECONDARY);
             rc->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
             rc->signal_pressed().connect(
-                [this, rc, agent = a](int, double x, double y) {
+                [this, rc = rc.get(), agent = a](int, double x, double y) {
                     rc->set_state(Gtk::EventSequenceState::CLAIMED);
                     show_agent_menu(*rc->get_widget(), agent, x, y);
                 });
@@ -1947,12 +2048,10 @@ void HiveWindow::rebuild_roster() {
     }
 
     if (!selected_id.empty()) {
-        restoring_selection_ = true;
         for (int i = 0; auto* row = roster_list_.get_row_at_index(i); ++i) {
             auto* id = static_cast<std::string*>(row->get_data("agent_id"));
             if (id && *id == selected_id) { roster_list_.select_row(*row); break; }
         }
-        restoring_selection_ = false;
     }
 }
 
@@ -2008,7 +2107,7 @@ static std::string thread_smart_bucket(const json& t) {
     if (t.value("title", "").rfind("routine: ", 0) == 0)
         return "smart:routines";
     const std::string k = t.value("kind", "");
-    if (k == "user" || k == "dm") return "smart:you";
+    if (k == "dm") return "smart:you";
     if (k == "group") return "smart:chatter";
     return "smart:routines";
 }
@@ -2063,8 +2162,6 @@ void HiveWindow::rebuild_thread_list() {
     // One thread row — the pre-groups rendering, unchanged.
     auto render_thread_row = [this](const json& t) {
         std::string title = t.value("title", "");
-        if (t.value("kind", "") == "user")
-            title = "\U0001F4E5 " + title;   // 📥 User Inbox (Phase 44)
         if (title.empty()) {
             for (auto& id : t.value("agent_ids", json::array())) {
                 if (!title.empty()) title += ", ";
@@ -2567,13 +2664,13 @@ void HiveWindow::ensure_chat_tts() {
         const double pct =
         maxctx > 0 ? (100.0 * total / maxctx) : 0.0;
         std::ostringstream line;
-        line << "ctx " << total << "/" << maxctx << " ("
-        << std::fixed << std::setprecision(1) << pct << "%)"
-        << " · +" << comp << " out";
-        if (cached > 0)
-        line << " · cache " << cached << "/"
-        << stats.value("prompt_tokens", 0);
-        line << " · " << iters << " iter" << (iters == 1 ? "" : "s");
+        if (maxctx > 0)
+            line << "ctx " << (stats.value("estimated", false) ? "~" : "") << total << "/" << maxctx
+                 << " (" << std::fixed << std::setprecision(1) << pct << "%)";
+        else line << total << " tokens";
+        if (stats.contains("completion_tokens")) line << " · +" << comp << " out";
+        if (cached > 0) line << " · cache " << cached;
+        if (iters > 0) line << " · " << iters << " iter" << (iters == 1 ? "" : "s");
         auto* foot = Gtk::make_managed<Gtk::Label>(line.str());
         foot->set_halign(Gtk::Align::START);
         foot->add_css_class("hv-time");   // reuse the dim small style
@@ -2658,7 +2755,7 @@ void HiveWindow::ensure_chat_tts() {
         if (any_chip) box->append(*chips);
         }
 
-        // Full-message narration for agent bubbles only (including Inbox).
+        // Full-message narration for agent bubbles only.
         // Capture the exact stored body + sender id: later live bubbles or
         // thread switches cannot change what this button reads or whose
         // configured ChimpFlow voice it uses.
@@ -3535,6 +3632,8 @@ void HiveWindow::set_composer_enabled(bool enabled) {
     const bool opening = !opening_dm_agent_.empty();
     const bool sending = sending_threads_.contains(current_thread_);
     entry_.set_sensitive(enabled && !opening && !sending);
+    steer_btn_.set_sensitive(enabled && !opening && !sending && !upload_in_flight_ &&
+                             !steer_tasks_.empty() && pending_attachments_.empty());
     send_btn_.set_sensitive(enabled && !opening && !sending &&
                             !upload_in_flight_);
     attach_btn_.set_sensitive(enabled && !opening && !sending &&
@@ -3555,8 +3654,11 @@ void HiveWindow::activate_conversation(const std::string& id,
     save_composer_draft();
     ++dm_request_;  // invalidate any slower agent-DM response
     opening_dm_agent_.clear();
+    steer_tasks_.clear();
+    steer_target_.set_visible(false);
     current_thread_ = id;
     current_dm_agent_ = dm_agent;
+    update_usage_bar();
 
     last_message_id_.clear();
     rendered_msg_ids_.clear();
@@ -3579,11 +3681,8 @@ void HiveWindow::activate_conversation(const std::string& id,
         ? json::array() : atts->second;
     update_attach_row();
 
-    const bool is_inbox = id == "user";
-    entry_.set_placeholder_text(is_inbox
-        ? "Agents message you here — reply in an agent's own thread"
-        : "Message the team…  (Enter to send)");
-    set_composer_enabled(!is_inbox);
+    entry_.set_placeholder_text("Message the team…  (Enter to send)");
+    set_composer_enabled(true);
     update_thread_title();
     select_thread_row(id);
     for (const auto& t : threads_)
@@ -3607,9 +3706,8 @@ void HiveWindow::select_thread_row(const std::string& id) {
     }
 }
 
-void HiveWindow::on_agent_selected() {
+void HiveWindow::activate_agent_row(Gtk::ListBoxRow* row) {
     if (agent_menu_open_) return;
-    auto* row = roster_list_.get_selected_row();
     if (!row) return;
     auto* id = static_cast<std::string*>(row->get_data("agent_id"));
     if (!id) return;
@@ -3628,11 +3726,12 @@ void HiveWindow::on_agent_selected() {
     }
 
     const auto request = ++dm_request_;
+    const auto voice_intent = ++voice_request_;
     opening_dm_agent_ = aid;
     set_composer_enabled(false);
     set_status("Opening " + agent->value("name", aid) + "…");
 
-    run_async([this, async = async_, aid, agent = *agent, request] {
+    run_async([this, async = async_, aid, agent = *agent, request, voice_intent] {
         json thread;
         std::string error;
         try {
@@ -3645,15 +3744,14 @@ void HiveWindow::on_agent_selected() {
         {
             std::lock_guard<std::mutex> lk(async->queue_m);
             async->done_queue.push_back(
-                [this, async, aid, agent, request,
+                [this, async, aid, agent, request, voice_intent,
                  thread = std::move(thread), error = std::move(error)] {
                     if (!alive_ || request != dm_request_ ||
                         opening_dm_agent_ != aid)
                         return;
                     if (!error.empty()) {
                         opening_dm_agent_.clear();
-                        set_composer_enabled(!current_thread_.empty() &&
-                                             current_thread_ != "user");
+                        set_composer_enabled(!current_thread_.empty());
                         set_status("Could not open " +
                                    agent.value("name", aid) + ": " + error);
                         return;
@@ -3662,7 +3760,7 @@ void HiveWindow::on_agent_selected() {
                     set_composer_enabled(true);
                     set_status("Connected");
                     refresh_threads();
-                    maybe_show_voice(agent);
+                    if (voice_intent == voice_request_) maybe_show_voice(agent);
                 });
         }
         async->dispatcher.emit();
@@ -3757,13 +3855,9 @@ void HiveWindow::on_thread_selected() {
     rebuild_thread_list();
 }
 
-bool HiveWindow::on_send() {
+bool HiveWindow::on_send(bool steer) {
     if (current_thread_.empty()) {
         set_status("Select an agent or thread first — message not sent.");
-        return false;
-    }
-    if (current_thread_ == "user") {
-        set_status("The inbox is one-way — reply in an agent's own thread.");
         return false;
     }
     if (!opening_dm_agent_.empty()) {
@@ -3783,18 +3877,21 @@ bool HiveWindow::on_send() {
     const std::string text = entry_.get_text().raw();
     const json atts = pending_attachments_;
     if (text.empty() && atts.empty()) return false;
+    const auto target = steer_target_.get_selected();
+    if (steer && (target >= steer_tasks_.size() || !atts.empty())) return false;
+    const std::string steer_task = steer ? steer_tasks_[target] : "";
 
     // Keep the draft visible and intact until the hub accepts it. Selection
     // changes save/restore per-thread copies; completion only clears `tid`.
     save_composer_draft();
     sending_threads_.insert(tid);
     set_composer_enabled(true);
-    set_status("Sending…");
+    set_status(steer ? "Steering…" : "Sending…");
 
-    run_async([this, async = async_, tid, text, atts] {
+    run_async([this, async = async_, tid, text, atts, steer_task] {
         std::string error;
         try {
-            async->api.post_message(tid, text, atts);
+            async->api.post_message(tid, text, atts, steer_task);
         } catch (const std::exception& e) {
             error = e.what();
         } catch (...) {
@@ -3802,7 +3899,7 @@ bool HiveWindow::on_send() {
         }
         {
             std::lock_guard<std::mutex> lk(async->queue_m);
-            async->done_queue.push_back([this, async, tid, error] {
+            async->done_queue.push_back([this, async, tid, error, steer_task] {
                 if (!alive_) return;
                 sending_threads_.erase(tid);
                 if (error.empty()) {
@@ -3812,7 +3909,7 @@ bool HiveWindow::on_send() {
                         entry_.set_text("");
                         pending_attachments_ = json::array();
                         update_attach_row();
-                        set_status("Message sent.");
+                        set_status(steer_task.empty() ? "Message sent." : "Guidance accepted.");
                         poll_chat();
                     }
                     refresh_threads();
@@ -3826,8 +3923,7 @@ bool HiveWindow::on_send() {
                         error.find("api key") != std::string::npos)
                         maybe_show_connect_dialog();
                 }
-                set_composer_enabled(!current_thread_.empty() &&
-                                     current_thread_ != "user");
+                set_composer_enabled(!current_thread_.empty());
             });
         }
         async->dispatcher.emit();
@@ -3938,8 +4034,7 @@ void HiveWindow::attach_picked_file(const std::string& path) {
                 upload_in_flight_ = false;
                 upload_preparing_ = false;
                 upload_name_.clear();
-                set_composer_enabled(!current_thread_.empty() &&
-                                     current_thread_ != "user");
+                set_composer_enabled(!current_thread_.empty());
                 if (err.empty()) {
                     auto& draft = composer_attachments_by_thread_[tid];
                     if (!draft.is_array()) draft = json::array();
@@ -3961,9 +4056,12 @@ void HiveWindow::attach_picked_file(const std::string& path) {
 
 void HiveWindow::show_agent_menu(Gtk::Widget& anchor, const nlohmann::json& agent,
                                  double x, double y) {
-    // Opening the context menu is not agent activation. Block selection /
-    // activation callbacks for its lifetime and invalidate a ChimpFlow health
-    // probe that might otherwise open voice after the menu appears.
+    // Keep menu buttons outside the row's input hierarchy. Their primary
+    // clicks must never bubble through the list as row activations.
+    const graphene_point_t from{static_cast<float>(x), static_cast<float>(y)};
+    graphene_point_t location;
+    if (!gtk_widget_compute_point(anchor.gobj(), GTK_WIDGET(roster_scroll_.gobj()),
+                                  &from, &location)) return;
     agent_menu_open_ = true;
     ++voice_request_;
     auto* pop = Gtk::make_managed<Gtk::Popover>();
@@ -3998,8 +4096,8 @@ void HiveWindow::show_agent_menu(Gtk::Widget& anchor, const nlohmann::json& agen
     mk("Edit Agent", nullptr, [this, agent] { on_edit_agent(agent); });
     mk("Delete Agent", "destructive-action", [this, agent] { on_delete_agent(agent); });
     pop->set_child(*box);
-    pop->set_parent(anchor);
-    Gdk::Rectangle rect((int)x, (int)y, 1, 1);
+    pop->set_parent(roster_scroll_);
+    Gdk::Rectangle rect(int(location.x), int(location.y), 1, 1);
     pop->set_pointing_to(rect);
     pop->signal_closed().connect([this, pop] {
         agent_menu_open_ = false;
@@ -4469,7 +4567,7 @@ void HiveWindow::show_inspector(const nlohmann::json& agent) {
         row->append(*vl);
         outer->append(*row);
     };
-    kv("Model", agent.value("model", ""));
+    kv("Model", agent.value("cli", nlohmann::json::object()).value("model", ""));
     kv("Workspace mode", agent.value("workspace_mode", ""));
     // Phase 72: host agents run bare-metal with sudo — make it unmissable.
     if (agent.value("host_agent", false)) {
@@ -4701,7 +4799,7 @@ void HiveWindow::on_new_task() {
 }
 
 // Schedule-a-task dialog (routines). Blocking create call on OK — same
-// pattern as the provider/model fetch in the agent dialog — so server
+// pattern as the worker list fetch in the agent dialog — so server
 // validation errors can be shown in-dialog without closing it.
 void HiveWindow::show_task_dialog(const std::string& preselect_agent_id,
                                   const nlohmann::json* existing,
@@ -5163,19 +5261,17 @@ void HiveWindow::on_new_agent() {
 // dialog is prefilled from the roster agent and OK PATCHes /api/agents/:id.
 void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
     const bool editing = existing != nullptr;
-    const nlohmann::json existing_copy = editing ? *existing : nlohmann::json();
+    const nlohmann::json existing_copy = editing ? *existing : nlohmann::json::object();
     set_status("Loading agent options…");
     run_async([this, async = async_, editing, existing_copy] {
-        nlohmann::json models_data = nlohmann::json::object();
         nlohmann::json workers_data = nlohmann::json::object();
         nlohmann::json templates_data = nlohmann::json::object();
-        try { models_data = async->api.models(); } catch (...) {}
         try { workers_data = async->api.list_workers(); } catch (...) {}
         try { templates_data = async->api.templates(); } catch (...) {}
         {
             std::lock_guard<std::mutex> lk(async->queue_m);
             async->done_queue.push_back(
-                [this, editing, existing_copy, models_data,
+                [this, editing, existing_copy,
                  workers_data, templates_data] {
                     if (!alive_) return;
                     set_status("");
@@ -5204,86 +5300,6 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
         name->set_text(existing->value("name", ""));
         role->set_text(existing->value("role", ""));
     }
-    // Phase 13: provider/model dropdowns from the server's LLMStore —
-    // no more hand-typed model names.
-    struct ModelEntry { std::string name, provider, label; };
-    std::vector<std::string> provider_names;
-    std::vector<ModelEntry>  model_entries;
-    std::string default_model;
-    try {
-        // Phase 43: /api/models is hub-owned and FLAT again —
-        // {models:[{name,provider,model_id,...}], default_model}. The hub
-        // injects the provider config at dispatch, so any model runs on
-        // any machine; machine choice is pure placement.
-        std::set<std::string> provs;
-        for (auto& m : models_data.value("models", nlohmann::json::array())) {
-            const std::string n = m.value("name", "");
-            if (n.empty()) continue;
-            const std::string p = m.value("provider", "");
-            model_entries.push_back({n, p, n + "  (" + p + ")"});
-            provs.insert(p);
-        }
-        default_model = models_data.value("default_model", "");
-        provider_names.assign(provs.begin(), provs.end());
-    } catch (...) { /* server unreachable - dropdowns stay empty */ }
-
-    std::vector<Glib::ustring> prov_items(provider_names.begin(), provider_names.end());
-    auto* provider = Gtk::make_managed<Gtk::DropDown>(
-        Gtk::StringList::create(prov_items));
-    auto* model = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({}));
-
-    // Repopulate the model list for the selected provider. First entry is
-    // always "(hub default)" → sends "" (server picks the default model).
-    auto* model_names = new std::vector<std::string>();   // owned via dialog lifetime below
-    auto refill_models = [model, model_entries, model_names, default_model](const std::string& prov) {
-        std::vector<Glib::ustring> items;
-        model_names->clear();
-        items.push_back(default_model.empty() ? "(hub default)"
-                                              : "(hub default: " + default_model + ")");
-        model_names->push_back("");
-        for (auto& me : model_entries)
-            if (me.provider == prov) { items.push_back(me.label); model_names->push_back(me.name); }
-        auto sl = Gtk::StringList::create(items);
-        model->set_model(sl);
-        model->set_selected(0);
-    };
-    if (!provider_names.empty()) refill_models(provider_names[0]);
-    provider->property_selected().signal_changed().connect(
-        [provider, provider_names, refill_models] {
-            const auto sel = provider->get_selected();
-            if (sel < provider_names.size()) refill_models(provider_names[sel]);
-        });
-    // Edit mode: preselect the agent's current model + its provider.
-    if (editing) {
-        const std::string cur = existing->value("model", "");
-        if (!cur.empty())
-            for (size_t i = 0; i < provider_names.size(); ++i) {
-                bool here = false;
-                for (auto& me : model_entries)
-                    if (me.name == cur && me.provider == provider_names[i]) { here = true; break; }
-                if (!here) continue;
-                provider->set_selected(i);   // fires the refill above
-                for (size_t j = 0; j < model_names->size(); ++j)
-                    if ((*model_names)[j] == cur) { model->set_selected(j); break; }
-                break;
-            }
-    }
-    // 2026-10-01: thinking-level override. "Inherit from model" ("") means
-    // the hub uses the model's own thinking_level at dispatch; otherwise the
-    // agent-level value wins. The hub validates (default|none|low|high|max).
-    const std::vector<Glib::ustring> kThinkItems{
-        "Inherit from model", "None", "Low", "High", "Max"};
-    const std::vector<std::string> kThinkValues{"", "none", "low", "high", "max"};
-    auto* think_dd = Gtk::make_managed<Gtk::DropDown>(
-        Gtk::StringList::create(kThinkItems));
-    think_dd->set_selected(0);
-    if (editing) {
-        const std::string cur_think =
-            existing->value("thinking_level", "");
-        for (size_t i = 0; i < kThinkValues.size(); ++i)
-            if (kThinkValues[i] == cur_think) { think_dd->set_selected((guint)i); break; }
-    }
-
     // Phase 30: worker placement. Query the enrolled hive-workers and offer
     // the ONLINE ones as execution targets. An offline rig can't start a
     // container, so it is hidden from the list — and when no worker is
@@ -5535,9 +5551,9 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
     }
     add_row("Name", name, row_i++);
     add_row("Role", role, row_i++);
-    add_row("Provider", provider, row_i++);
-    add_row("Model", model, row_i++);
-    add_row("Thinking", think_dd, row_i++);   // 2026-10-01
+    auto* cli_editor = Gtk::make_managed<CliEditor>(existing_copy);
+    add_row("Engine", &cli_editor->engine, row_i++);
+    grid->attach(*cli_editor, 1, row_i++);
     if (show_worker_row) {
         mem_lbl = add_row("Memory cap", memory_entry, row_i++);  // Phase 69
         cpu_lbl = add_row("CPU cap", cpus_entry, row_i++);       // Phase 69
@@ -5578,20 +5594,31 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
     type_dd->property_selected().signal_changed().connect(refresh_type_ui);
     refresh_type_ui();   // initial state (Host preselected when editing)
 
-    dialog->get_content_area()->append(*grid);
+    auto* scroller = Gtk::make_managed<Gtk::ScrolledWindow>();
+    scroller->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    scroller->set_max_content_height(660);
+    scroller->set_propagate_natural_height(true);
+    scroller->set_child(*grid);
+    dialog->get_content_area()->append(*scroller);
     auto* validation = Gtk::make_managed<Gtk::Label>();
     validation->set_wrap(true);
     validation->add_css_class("error");
     validation->set_visible(false);
     dialog->get_content_area()->append(*validation);
     const std::string edit_id = editing ? existing->value("id", "") : "";
-    dialog->signal_response().connect([this, dialog, name, role, model, model_names, worker, worker_names, chosen_avatar, edit_id, templates_json, avatar_tiles, type_dd, type_vals, cur_type, memory_entry, cpus_entry, cur_memory, cur_cpus, editing, think_dd, kThinkValues, existing, was_host, host_ports_entry, validation](int r) {
+    dialog->signal_response().connect([this, dialog, name, role, worker, worker_names, chosen_avatar, edit_id, templates_json, avatar_tiles, type_dd, type_vals, cur_type, memory_entry, cpus_entry, cur_memory, cur_cpus, editing, cli_editor, was_host, host_ports_entry, validation](int r) {
         if (r == (int)Gtk::ResponseType::OK) {
             std::string n = name->get_text();
             if (!n.empty()) {
                 std::string ws = "shared";
-                const auto msel = model->get_selected();
-                std::string m = msel < model_names->size() ? (*model_names)[msel] : "";
+                auto cli = cli_editor->profile();
+                if (cli.is_object() && !cli.empty()) {
+                    if (cli["model"] == "" && cli["effort"] != "") {
+                        validation->set_text("Choose a CLI model before setting effort.");
+                        validation->set_visible(true);
+                        return;
+                    }
+                }
                 const auto wsel = worker->get_selected();
                 const std::string wk = wsel < worker_names->size() ? (*worker_names)[wsel] : "";
                 const std::string av = *chosen_avatar;
@@ -5628,15 +5655,6 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
                     if (editing && !cur_memory.empty()) mem = "default";
                     if (editing && cur_cpus > 0) cp = 0;
                 }
-                // 2026-10-01: edit semantics — unchanged inherit = keep
-                // (""), explicit Inherit after an override = "default"
-                // (clear), a level = set. Create always sends the value.
-                const auto tsel = think_dd->get_selected();
-                std::string think = tsel < kThinkValues.size()
-                                        ? kThinkValues[tsel] : "";
-                if (editing && think.empty() &&
-                    !existing->value("thinking_level", "").empty())
-                    think = "default";
                 int host = tval == "host" ? 1 : (was_host ? 0 : -1);
                 hivemind::HostTcpPorts host_ports;
                 if (tval != "host") {
@@ -5673,20 +5691,19 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
                     host_ports = hivemind::normalize_host_tcp_ports(std::move(host_ports));
                 }
                 delete chosen_avatar;
-                delete model_names;
                 delete worker_names;
                 delete templates_json;
                 delete avatar_tiles;
                 delete type_vals;
                 run_async([this, async = async_, n, r2 = role->get_text().raw(),
-                           m, ws, av, wk, ty, edit_id,
-                           mem, cp, think, host, host_ports] {
+                           ws, av, wk, ty, edit_id,
+                           mem, cp, host, host_ports, cli] {
                     if (edit_id.empty())
-                        async->api.create_agent(n, r2, m, ws, av, wk, ty, mem, cp, think,
-                                          host, host_ports);
+                        async->api.create_agent(n, r2, ws, av, wk, ty, mem, cp,
+                                          host, host_ports, cli);
                     else
-                        async->api.update_agent(edit_id, n, r2, m, ws, av, wk, ty, mem, cp, think,
-                                          host, host_ports);
+                        async->api.update_agent(edit_id, n, r2, ws, av, wk, ty, mem, cp,
+                                          host, host_ports, cli);
                     {
                         std::lock_guard<std::mutex> lk(async->queue_m);
                         async->done_queue.push_back([this, async] { if (alive_) refresh_all(); });
@@ -5697,7 +5714,6 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
         }
         if (r != (int)Gtk::ResponseType::OK) {
             delete chosen_avatar;
-            delete model_names;
             delete worker_names;
             delete templates_json;
             delete avatar_tiles;
@@ -5864,10 +5880,8 @@ void HiveWindow::show_thread_menu(Gtk::Widget& anchor,
         mk("\u21A9 Smart default", nullptr,
            [this, tid] { move_thread_to(tid, ""); });
     }
-    // Phase 44: the User Inbox can be cleared but never deleted.
-    if (thread.value("kind", "") != "user")
-        mk("\U0001F5D1 Delete thread\u2026", "destructive-action",
-           [this, tid] { on_delete_thread(tid); });
+    mk("\U0001F5D1 Delete thread\u2026", "destructive-action",
+       [this, tid] { on_delete_thread(tid); });
     pop->set_child(*box);
     pop->set_parent(anchor);
     Gdk::Rectangle rect((int)x, (int)y, 1, 1);
@@ -5954,6 +5968,7 @@ void HiveWindow::on_delete_thread(const std::string& thread_id) {
                 if (!alive_) return;
                 if (current_thread_ == tid) {
                     current_thread_.clear();
+                    update_usage_bar();
                     current_dm_agent_.clear();  // the DM is gone — re-clicking
                                                 // the agent must recreate it
                     last_message_id_.clear();
@@ -5996,6 +6011,7 @@ nlohmann::json HiveWindow::ui_state() {
             {"current_thread", current_thread_},
             {"busy", thread_busy_},
             {"status", std::string{status_label_.get_text()}},
+            {"usage_bar", std::string{usage_label_.get_text()}},
             {"agents", agents_},
             {"threads", threads_},
             {"thread_groups", thread_groups_},
@@ -6123,18 +6139,15 @@ nlohmann::json HiveWindow::ui_select_agent(const std::string& name_or_id) {
                 id = a.value("id", "");
                 break;
             }
-        // Select the roster row so the real on_agent_selected() path
-        // runs (DM reuse, composer re-enable, sidebar sync).
+        // Explicit UiApi activation follows the same path as a primary click.
         for (auto* child = roster_list_.get_first_child(); child;
              child = child->get_next_sibling()) {
             auto* row = dynamic_cast<Gtk::ListBoxRow*>(child);
             if (!row) continue;
             auto* aid = static_cast<std::string*>(row->get_data("agent_id"));
             if (aid && *aid == id) {
-                if (roster_list_.get_selected_row() == row)
-                    on_agent_selected();
-                else
-                    roster_list_.select_row(*row);
+                roster_list_.select_row(*row);
+                activate_agent_row(row);
                 return nlohmann::json{{"selected", id}};
             }
         }
@@ -6224,6 +6237,7 @@ nlohmann::json HiveWindow::ui_delete_thread(const std::string& id) {
     return invoke_on_ui([this, id] {
         if (current_thread_ == id) {
             current_thread_.clear();
+            update_usage_bar();
             last_message_id_.clear();
             rendered_msg_ids_.clear();
             while (auto* ch = messages_box_.get_first_child())

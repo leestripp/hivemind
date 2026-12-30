@@ -35,15 +35,15 @@ class SettingsActivity : Activity() {
             Prefs.setStateAnnounce(this, on)
         }
         val notify = findViewById<CheckBox>(R.id.notifyCheck)
-        notify.isChecked = Prefs.notifyAnnounce(this)
+        notify.isChecked = Prefs.notifyRelay(this) && NotifyListenerService.granted(this)
         notify.setOnCheckedChangeListener { _, on ->
-            Prefs.setNotifyAnnounce(this, on)
+            Prefs.setNotifyRelay(this, on)
             // Built-in grant popup: enabling without the permission
             // explains + routes to the system toggle screen.
             if (on) NotifyListenerService.ensureGranted(this)
         }
         // Which agent receives the relayed notifications (picker is
-        // roster-populated; "(not shared)" = local announce only).
+        // roster-populated; "(not shared)" = sharing disabled).
         val spinner = findViewById<Spinner>(R.id.notifyAgentSpinner)
         io.execute {
             val agents = try {
@@ -58,6 +58,11 @@ class SettingsActivity : Activity() {
                 spinner.adapter = ArrayAdapter(
                     this, android.R.layout.simple_spinner_dropdown_item, names)
                 val sel = ids.indexOf(Prefs.notifyAgent(this))
+                if (sel < 0 && Prefs.notifyAgent(this).isNotEmpty()) {
+                    // An offline roster must not overwrite the saved recipient.
+                    spinner.isEnabled = false
+                    return@post
+                }
                 spinner.setSelection(if (sel >= 0) sel else 0)
                 spinner.onItemSelectedListener =
                     object : AdapterView.OnItemSelectedListener {

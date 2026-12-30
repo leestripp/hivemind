@@ -29,12 +29,11 @@ public:
     struct Dispatch { std::string agent_id, thread_id, task_id; };
     std::vector<Dispatch> dispatches;
     int next = 0;
-    std::string dispatch(const RosterAgent& agent,
+    bool dispatch_cli(const RosterAgent& agent,
                          const std::string& thread_id,
-                         const std::string& /*text*/) override {
-        std::string tid = "mock-task-" + std::to_string(++next);
+                         const std::string& /*text*/, const std::string& tid) override {
         dispatches.push_back({agent.id, thread_id, tid});
-        return tid;
+        return true;
     }
 };
 
@@ -71,9 +70,9 @@ int main() {
     hub.set_chat_service(&chat);
 
     (void)wstore.enroll("testrig");
-    auto bob   = agents.create_agent("Bob",   "", "", "", "",
+    auto bob   = agents.create_agent("Bob",   "", "", "",
                                      "testrig");
-    auto honey = agents.create_agent("Honey", "", "", "", "",
+    auto honey = agents.create_agent("Honey", "", "", "",
                                      "testrig");
     auto dm = threads.create_thread("Bob", "dm", {bob.id});
 

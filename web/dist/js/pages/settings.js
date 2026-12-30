@@ -110,15 +110,6 @@ async function loadSettingsPage() {
       ['address', '<code>' + location.host + '</code>']]);
   } catch { rows('set-server', [['status', 'offline']]); }
   try {
-    // Phase 43: hub-owned registry ({name, provider}) + hub default.
-    const d = await API.get('/api/models');
-    const models = d.models || [];
-    rows('set-models', models.length
-      ? models.map(m => [m.name + (m.name === d.default_model ? ' (default)' : ''),
-          `<code>${esc(m.provider || '')}</code>`])
-      : [['models', 'none - add a provider on the Models page']]);
-  } catch { rows('set-models', [['models', 'unavailable']]); }
-  try {
     // v2: brains are hive-agent engines in containers on workers.
     const w = await API.get('/api/workers');
     const workers = w.workers || [];
@@ -132,7 +123,6 @@ async function loadSettingsPage() {
   } catch { rows('set-agent', [['workers', 'unavailable']]); }
   rows('set-storage', [
     ['hub data', '<code>~/.local/share/hivemind/</code> (threads, roster, keys)'],
-    ['models/keys', 'worker-side: <code>~/.local/share/hive-worker/</code>'],
     ['theme', 'dark (only theme)']]);
   try {
     const cfg = await API.get('/api/config');

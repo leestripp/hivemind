@@ -1,27 +1,20 @@
 # Computer use
 
-> **Screen lifecycle (Phase 66f, 2026-09-27):** screens idle-park after
-> 15 min with no viewers (by design — the pin marker is removed).
-> After a container recreate the worker **auto-restores** the screen on
-> the next spawn (one 30s-grace retry; d4c4c7a). The share link is
-> **self-healing** (69ca8a6): opening `/screen/<id>/` on a parked
-> screen kicks the start and auto-refreshes into live noVNC instead of
-> 503ing. So a dark screen is never permanent — open the link.
+The **Computer** view opens the agent's own desktop on the worker. Use it
+for visual inspection or to complete a login in the browser the agent uses.
+The stream can expose sensitive content. Only share it with trusted viewers.
 
+For a container, `screen_ctl start` selects the screen image, checks the
+loopback mapping to port 6080 and starts `hive-screen.sh`. Image or port
+drift may require container recreation. Let active work drain before
+changing images. The stack includes Xvfb, openbox, x11vnc, websockify,
+noVNC and Chromium. A viewerless screen parks after
+`HIVEMIND_SCREEN_IDLE_MIN` (default 15). Opening `/screen/<id>/` can
+request startup again. [Host agents](host-agents.md) use host helpers.
 
-Agents that need a real browser (logins, JS-heavy sites, captchas a human
-must pass) get one on their WORKER: an on-demand desktop stack in the
-agent's own container (Xvfb + x11vnc + websockify/noVNC + Chromium under
-openbox), started via `screen_ctl start` → in-container
-`hive-screen.sh`.
-
-Phase 36 made desktops on-demand: every container publishes loopback
-6080 at create time, so starting the screen is a pure `podman exec` (no
-container recreate — the agent brain survives). When no viewer is
-connected for HIVEMIND_SCREEN_IDLE_MIN (default 15) minutes, the
-worker's idle watcher tears the stack down, reclaiming ~350–700 MB of
-RAM per idle agent. `hive-screen.sh stop` kills the x11vnc watchdog
-first (pidfile) so it can't revive the stack mid-teardown.
+The [CLI profile](cli-agents.md#roster-and-context) controls HiveMind
+browser tools separately from the human screen session and vault grants.
+A browser login is independent of the CLI's model account.
 
 - The browser profile persists per agent (on its home volume), so
   sessions survive restarts.
@@ -51,12 +44,6 @@ scrot is installed in the image for desktop screenshots
 (`DISPLAY=:99 scrot /tmp/desktop.png`) — handy for verifying the
 desktop state from automation.
 
-Implementation detail from v1 that carries over: the browser container
-runs on the same podman host as the agent's container and shares its
-network namespace, so the agent's browser automation tools connect
-directly (localhost CDP) — here the agent IS in that container, making
-this even simpler.
-
 ## Screen image pinning (operational)
 
 `screen_ctl start` writes a marker file `screen-<agent-uuid>` in the
@@ -66,12 +53,8 @@ worker's data dir (`~/.local/share/hive-worker/`); `stop` removes it.
 stopped screen container comes back on the desktop image after a worker
 restart.
 
-Gotcha (2026-09-17): if the marker vanishes while the container is
-running (e.g. a watchdog cleans the session when containers are
-stopped externally), the next drift-recreate silently puts the agent on
-`:latest` — and self-perpetuates via the container's `Config.Image`.
-Symptom: the agent's screen/browser tools break. Restore with
-`POST /api/agents/:id/screen/start` (rewrites the marker, recreates on
-`:browser`); the call can 502 mid-recreate when the port check races
-the recreate — the marker is already written at that point, so just
-call it again.
+The base image already includes browser support. The `:browser` alias and
+`:gpu` variant both derive from `:latest`. If the view fails, check the
+screen status and listener, the image pin and whether the installed image
+includes the selected CLI. Use `POST /api/agents/:id/screen/start` to
+request startup. Verify the result before retrying.

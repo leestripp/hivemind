@@ -94,25 +94,36 @@ function ensureEditor() {
 
           <fieldset class="agent-form-section agent-wide">
             <legend>Intelligence</legend>
-            <div class="agent-form-grid agent-three-columns">
-              <div class="form-field">
-                <label for="am-provider">Provider</label>
-                <select id="am-provider"></select>
+            <div class="form-field">
+              <label for="am-engine">Engine</label>
+              <select id="am-engine">
+                <option value="codex">Codex</option>
+                <option value="icarus">Icarus</option>
+                <option value="kimi">Kimi Code</option>
+              </select>
+            </div>
+            <div id="am-cli">
+              <p class="field-hint" id="am-runtime"></p>
+              <div class="agent-form-grid">
+                <div class="form-field"><label for="am-native-model">CLI model ID</label>
+                  <input id="am-native-model" list="am-models" placeholder="CLI default">
+                  <datalist id="am-models"></datalist></div>
+                <div class="form-field"><label for="am-effort">Reasoning effort</label>
+                  <input id="am-effort" list="am-efforts" placeholder="CLI default">
+                  <datalist id="am-efforts"></datalist></div>
               </div>
-              <div class="form-field">
-                <label for="am-model">Model</label>
-                <select id="am-model"></select>
+              <div class="agent-form-grid">
+                <label>Native command approvals<select id="am-approval"></select></label>
+                <label id="am-access">CLI access<select id="am-sandbox">
+                  <option value="read-only">Read only</option>
+                  <option value="workspace-write">Workspace write</option>
+                  <option value="danger-full-access">Full access</option>
+                </select></label>
               </div>
-              <div class="form-field">
-                <label for="am-thinking">Thinking level</label>
-                <select id="am-thinking">
-                  <option value="">Inherit from model</option>
-                  <option value="none">None</option>
-                  <option value="low">Low</option>
-                  <option value="high">High</option>
-                  <option value="max">Max</option>
-                </select>
-              </div>
+              <details><summary>Tool and memory providers</summary>
+                <small class="field-hint">Auto uses HiveMind. Off removes the HiveMind integration. The runtime retains its own file and shell permissions.</small>
+                <div id="am-features" class="agent-form-grid agent-three-columns"></div>
+              </details>
             </div>
           </fieldset>
         </div>
@@ -204,9 +215,8 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
   $('am-memory').value = existing?.memory || '';
   $('am-cpus').value = existing?.cpus > 0 ? existing.cpus : '';
   $('am-host-ports').value = (existing?.host_tcp_ports || []).join(', ');
-  $('am-thinking').value = existing?.thinking_level || '';
   selectAvatar(identity?.avatar || '');
-  for (const id of ['am-template', 'am-worker', 'am-type', 'am-provider', 'am-model']) {
+  for (const id of ['am-template', 'am-worker', 'am-type']) {
     const select = $(id);
     select.replaceChildren();
     select.onchange = null;
@@ -216,7 +226,7 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
     field.classList.remove('hidden'));
   $('am-title').textContent = editing ? `Edit ${existing.name}` : 'New agent';
   $('am-subtitle').textContent = editing
-    ? 'Configuration changes apply to this agent. Use Migrate for a state-preserving worker move.'
+    ? 'Configuration changes apply to this agent. Migrate transfers personal notes to another worker.'
     : 'Create a teammate with its runtime, resources, model, and identity.';
   $('am-save').textContent = editing ? 'Save changes' : 'Create agent';
   $('am-template-field').classList.toggle('hidden', editing);
@@ -226,17 +236,13 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
     callbacks.onMigrate?.(existing);
   };
 
-  const [workersResult, modelsResult, templatesResult] = await Promise.allSettled([
+  const [workersResult, templatesResult] = await Promise.allSettled([
     API.get('/api/workers'),
-    API.get('/api/models'),
     editing ? Promise.resolve({ templates: [] }) : API.get('/api/templates'),
   ]);
   if (ticket !== generation) return;
   const workers = workersResult.status === 'fulfilled'
     ? workersResult.value.workers || [] : [];
-  const modelData = modelsResult.status === 'fulfilled'
-    ? modelsResult.value : { models: [], default_model: '' };
-  const models = modelData.models || [];
   const templates = templatesResult.status === 'fulfilled'
     ? templatesResult.value.templates || [] : [];
   if (workersResult.status === 'rejected') {
@@ -280,32 +286,55 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
   typeSelect.onchange = refreshType;
   refreshType();
 
-  const providerSelect = $('am-provider');
-  const modelSelect = $('am-model');
-  const providers = [...new Set(models.map((model) => model.provider))].sort();
-  providerSelect.replaceChildren();
-  const currentModel = existing?.model || prefill?.model || '';
-  if (currentModel && !models.some((model) => model.name === currentModel)) {
-    models.push({ name: currentModel, provider: existing?.provider || 'Saved model' });
-    if (!providers.includes(existing?.provider || 'Saved model')) {
-      providers.push(existing?.provider || 'Saved model');
-    }
-  }
-  for (const provider of providers) addOption(providerSelect, provider, provider);
-  providerSelect.disabled = !providers.length;
-  const refillModels = () => {
-    modelSelect.replaceChildren();
-    addOption(modelSelect, '', modelData.default_model
-      ? `Hub default (${modelData.default_model})` : 'Hub default');
-    for (const model of models.filter((item) => item.provider === providerSelect.value)) {
-      addOption(modelSelect, model.name, model.name);
+  const engine = $('am-engine');
+  const nativeModel = $('am-native-model');
+  const effort = $('am-effort');
+  const status = existing?.cli_status || {};
+  const features = { personal_memory: 'Personal notes', brain: 'Shared brain',
+    web_search: 'Web search', browser: 'Browser', skills: 'Skills', secrets: 'Vault' };
+  engine.value = existing?.cli?.engine || 'codex';
+  const refreshEngine = () => {
+    const saved = existing?.cli?.engine === engine.value ? existing.cli : {};
+    const policies = {
+      codex: {never: 'Never ask (no escalation)', 'on-request': 'Ask on request'},
+      icarus: {auto: 'Auto-approve', ask: 'Ask first'},
+      kimi: {yolo: 'Ask when needed', manual: 'Always ask', auto: 'Never ask'},
+    }[engine.value];
+    $('am-approval').replaceChildren(...Object.entries(policies).map(([id,label]) => new Option(label,id)));
+    if (saved.approval) $('am-approval').value = saved.approval;
+    $('am-access').hidden = engine.value !== 'codex';
+    $('am-sandbox').value = saved.sandbox || 'workspace-write';
+    const catalog = status.profile?.engine === engine.value ? status.models || [] : [];
+    nativeModel.value = saved.model || '';
+    effort.value = saved.effort || '';
+    $('am-runtime').textContent = (saved.engine && status.error_code) ||
+      'Sign in on the worker as this agent. Changes apply after the current turn.';
+    $('am-models').replaceChildren(...catalog.map(m => new Option(m.id, m.id)));
+    const refreshLevels = () => {
+      const levels = catalog.find(m => m.id === nativeModel.value)?.levels || [];
+      $('am-efforts').replaceChildren(...levels.map(level => new Option(level, level)));
+    };
+    nativeModel.oninput = () => { effort.value = ''; refreshLevels(); };
+    refreshLevels();
+    $('am-features').replaceChildren();
+    for (const [key, label] of Object.entries(features)) {
+      const field = document.createElement('label');
+      field.className = 'form-field';
+      field.textContent = label;
+      const select = document.createElement('select');
+      select.id = 'am-feature-' + key;
+      addOption(select, 'auto', 'Auto');
+      addOption(select, 'hive', 'HiveMind');
+      if (key === 'skills' || (key === 'personal_memory' && engine.value !== 'kimi') ||
+          (key === 'web_search' && engine.value !== 'icarus')) addOption(select, 'native', 'Native');
+      addOption(select, 'off', 'Off');
+      select.value = saved.features?.[key] || 'auto';
+      field.appendChild(select);
+      $('am-features').appendChild(field);
     }
   };
-  providerSelect.onchange = refillModels;
-  const currentEntry = models.find((model) => model.name === currentModel);
-  if (currentEntry) providerSelect.value = currentEntry.provider;
-  refillModels();
-  if (currentModel) modelSelect.value = currentModel;
+  engine.onchange = refreshEngine;
+  refreshEngine();
 
   const templateSelect = $('am-template');
   templateSelect.replaceChildren();
@@ -322,7 +351,6 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
   $('am-memory').value = existing?.memory || '';
   $('am-cpus').value = existing?.cpus > 0 ? existing.cpus : '';
   $('am-host-ports').value = (existing?.host_tcp_ports || []).join(', ');
-  $('am-thinking').value = existing?.thinking_level || '';
   templateSelect.onchange = () => {
     const template = templates.find((item) => item.id === templateSelect.value);
     if (template) applyTemplate(template);
@@ -352,11 +380,22 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
     const body = {
       name,
       role: $('am-role').value.trim(),
-      model: modelSelect.value,
       workspace_mode: 'shared',
       avatar: selectedAvatar(),
       host_tcp_ports: hostTcpPorts,
     };
+    {
+      const overrides = {};
+      for (const key of Object.keys(features)) {
+        const value = $('am-feature-' + key).value;
+        if (value !== 'auto') overrides[key] = value;
+      }
+      body.cli = { engine: engine.value, model: nativeModel.value.trim(),
+        effort: effort.value.trim(), features: overrides };
+      if (body.cli.effort && !body.cli.model) return setError('Choose a CLI model before setting effort.');
+      body.cli.approval = $('am-approval').value;
+      if (engine.value === 'codex') body.cli.sandbox = $('am-sandbox').value;
+    }
     if (!editing) body.worker = workerSelect.value;
     if (typeSelect.value === 'gpu') body.type = 'gpu';
     else if (existing?.type) body.type = 'default';
@@ -370,9 +409,6 @@ async function prepareEditor(existing, prefill, callbacks, ticket) {
       if (cpus !== null) body.cpus = cpus;
       else if (existing?.cpus > 0) body.cpus = 0;
     }
-    const thinking = $('am-thinking').value;
-    if (thinking) body.thinking_level = thinking;
-    else if (existing?.thinking_level) body.thinking_level = 'default';
     if (host) {
       body.host_agent = true;
     } else if (wasHost) {

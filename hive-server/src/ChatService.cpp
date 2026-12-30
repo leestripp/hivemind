@@ -344,23 +344,6 @@ void ChatService::evaluate_agent_idle(const std::string& agent_id) {
     }
 }
 
-std::string ChatService::post_user_inbox_message(const std::string& sender_id,
-                                                 const std::string& body) {
-    if (stopping_)
-        throw std::invalid_argument("server is shutting down");
-    auto sender = agents_.get_agent(sender_id);
-    if (!sender)
-        throw std::invalid_argument("unknown sender agent");
-    threads_.ensure_user_thread();
-    const std::string msg_id =
-        threads_.add_message(kUserThreadId, "agent", sender_id, body);
-    // Read receipts: sending implies read-to-own-message.
-    if (auto m = threads_.get_message(msg_id))
-        deliveries_.mark_read(kUserThreadId, sender_id, msg_id,
-                              m->created_at);
-    return kUserThreadId;
-}
-
 std::string ChatService::fan_in(const std::string& thread_id,
                          const RosterAgent& agent,
                          const std::string& sender_label,
@@ -588,7 +571,24 @@ void ChatService::try_dispatch(const std::string& agent_id) {
 
         std::string task_id;
         try {
-            task_id = hub_.dispatch(*agent, d->thread_id, prompt);
+                task_id = "cli-" + hivemind::db::uuid_v4();
+                deliveries_.claim_cli(joined_ids, task_id);
+                {
+                    std::lock_guard lk(m_);
+                    live->task_id = task_id;
+                    by_task_[task_id] = live;
+                }
+                if (!hub_.dispatch_cli(*agent,d->thread_id,prompt,task_id)) {
+                    deliveries_.release_cli(task_id);
+                    std::lock_guard lk(m_);
+                    by_task_.erase(task_id);
+                    task_id.clear();
+                } else {
+                    bool cancelled;
+                    { std::lock_guard lk(m_); cancelled = live->cancelling; }
+                    if (cancelled) hub_.cancel_agent(*agent, d->thread_id, task_id);
+                }
+
         } catch (const std::exception& e) {
             // 2026-10-22 (bug sweep B1): dispatch must never take the
             // queue down with it. WorkerChannel::send frame.dump()
@@ -606,6 +606,7 @@ void ChatService::try_dispatch(const std::string& agent_id) {
                 d->id.c_str(), agent_id.c_str(), e.what());
             {
                 std::lock_guard<std::mutex> lk(m_);
+                by_task_.erase(task_id);
                 auto& vec = live_[d->thread_id];
                 vec.erase(std::remove_if(vec.begin(), vec.end(),
                         [&](const auto& t) { return t.get() == live.get(); }),
@@ -632,25 +633,6 @@ void ChatService::try_dispatch(const std::string& agent_id) {
             return;   // everything for this agent will fail the same way
         }
 
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            live->task_id = task_id;
-            by_task_[task_id] = live;
-        }
-        // Queue-join (Plan.md, 2026-10-04): every joined row carries the
-        // SAME task_id, so the turn's completion/watchdog/cancel paths
-        // close them all via DeliveryStore::find_all_by_task.
-        for (const auto& jid : joined_ids)
-            deliveries_.mark_dispatched(jid, task_id);
-        const std::string joined_note =
-            joined_ids.size() > 1
-                ? ", joined " + std::to_string(joined_ids.size()) +
-                  " queued wakes"
-                : "";
-        std::fprintf(stderr,
-            "[delivery] dispatched %.8s -> %.8s thread %.8s (task %.12s%s)\n",
-            d->id.c_str(), agent_id.c_str(), d->thread_id.c_str(),
-            task_id.c_str(), joined_note.c_str());
         return;   // ONE wake per idle transition
     }
 }
@@ -783,21 +765,71 @@ std::string ChatService::post_agent_nudge(const std::string& thread_id,
 
 // -- HubRouter callbacks -------------------------------------------------
 
-void ChatService::append_delta(const std::string& task_id,
-                               const std::string& text) {
+void ChatService::restore_cli() {
+    for (const auto& row : deliveries_.pending_cli()) {
+        if (by_task_.contains(row.task_id)) continue;
+        auto a=agents_.get_agent(row.target_agent_id);
+        if (!a || a->cli.empty()) {
+            deliveries_.mark_error(row.id,"CLI placement no longer available");
+            continue;
+        }
+        auto t=std::make_shared<LiveTurn>();
+        t->agent_id=a->id; t->agent_name=a->name; t->worker=a->worker;
+        t->thread_id=row.thread_id; t->generation=row.generation; t->task_id=row.task_id;
+        t->activity_kind="recovering";
+        by_task_[row.task_id]=t;
+        live_[row.thread_id].push_back(t);
+    }
+}
+
+bool ChatService::owns_turn(const std::string& task, const std::string& agent,
+                             const std::string& worker, const std::string& thread) {
+    std::lock_guard lk(m_);
+    auto it=by_task_.find(task);
+    return it!=by_task_.end() && it->second->agent_id==agent && it->second->worker==worker &&
+           (thread.empty() || it->second->thread_id==thread);
+}
+
+void ChatService::acknowledge(const std::string& task, const std::string& stage, const std::string& code) {
+    deliveries_.acknowledge(task, stage, code);
+    std::lock_guard lk(m_);
+    if (auto it=by_task_.find(task); it!=by_task_.end()) {
+        it->second->error_code=code;
+        if(stage=="started")it->second->can_steer=true;
+        if(stage=="completed")it->second->can_steer=false;
+        it->second->activity_kind=stage;
+        it->second->last_activity=std::chrono::steady_clock::now();
+    }
+}
+
+bool ChatService::append_delta(const std::string& task_id,
+                               const std::string& text, uint64_t sequence, bool snapshot) {
     std::lock_guard<std::mutex> lk(m_);
     auto it = by_task_.find(task_id);
     if (it != by_task_.end()) {
         auto& turn = it->second;
+        if (turn->cancelling || turn->done) return true;
+        if (snapshot) {
+            if (sequence < turn->sequence) return true;
+            turn->partial.clear();
+        } else if (sequence) {
+            if (sequence <= turn->sequence) return true;
+            if (sequence != turn->sequence + 1) return false;
+        }
+        turn->sequence = sequence;
         turn->last_activity = std::chrono::steady_clock::now();
         turn->activity_kind = "assistant_delta";
         turn->activity_detail.clear();
         turn->stalled = false;
         turn->stall_notified = false;
         auto& p = turn->partial;
-        if (p.size() < kMaxPartial)
-            p += text.substr(0, kMaxPartial - p.size());
+        if (p.size() < kMaxPartial) {
+            auto n=std::min(text.size(),kMaxPartial-p.size());
+            while(n && n<text.size() && (text[n]&0xc0)==0x80)--n;
+            p.append(text,0,n);
+        }
     }
+    return true;
 }
 
 void ChatService::note_progress(const std::string& task_id,
@@ -872,8 +904,6 @@ void ChatService::complete_turn(const std::string& task_id,
                                 const std::string& body,
                                 const std::string& error,
                                 const std::string& attachments_json,
-                                const std::string& frame_thread_id,
-                                const std::string& frame_agent_id,
                                 const std::string& stats_json) {
     std::shared_ptr<LiveTurn> live;
     bool suppress = false;   // 2026-10-01: cancel raced with completion
@@ -889,10 +919,6 @@ void ChatService::complete_turn(const std::string& task_id,
                 // dropped "cancelled" + flush_partial's *(interrupted)*
                 // note). Appending the full body too double-posts the
                 // reply (Bob 2026-10-01: both copies landed 1s apart).
-                // Consume the tombstone so a THIRD late frame can't
-                // orphan-append either, and keep the row's cancelled
-                // state instead of the tail's mark_done.
-                cancelled_tasks_.erase(task_id);
                 live->done = true;
                 suppress = true;
             } else {
@@ -915,37 +941,7 @@ void ChatService::complete_turn(const std::string& task_id,
         drain_agent(live->agent_id);
         return;
     }
-    if (!live) {
-        // Watchdog/manual-cancel tombstone: a late result for a cancelled
-        // task is dropped silently, NOT treated as a restart orphan.
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            if (cancelled_tasks_.erase(task_id) > 0) return;
-        }
-        // Phase 39 H2 — restart recovery. A hub restart wipes in-memory
-        // LiveTurns but workers keep running in-flight turns; when the
-        // result arrives the task is unknown. The frame still carries
-        // thread_id/agent_id (hive-agent main.cpp:517 → worker
-        // main.cpp:142), so post the reply directly. Terminal: no fan-in
-        // continuation — generation state died with the restart.
-        if (frame_thread_id.empty() || frame_agent_id.empty()) return;
-        if (body.empty() && error.empty()) return;
-        try {
-            if (!threads_.get_thread(frame_thread_id)) return;
-            std::string out = body;
-            if (!error.empty()) out += "\n\n*(turn ended with errors)*";
-            out += "\n\n*(recovered after hub restart)*";
-            threads_.add_message(frame_thread_id, "agent", frame_agent_id,
-                                 out, attachments_json, stats_json);
-            std::fprintf(stderr,
-                "[chat] recovered orphaned turn %.16s → thread %.8s "
-                "(hub restart)\n", task_id.c_str(), frame_thread_id.c_str());
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "[chat] ERROR recovering orphaned turn: %s\n",
-                         e.what());
-        }
-        return;
-    }
+    if (!live) return;  // Only a recovered or active claim can post a reply.
     const std::string thread_id  = live->thread_id;
     const std::string agent_id   = live->agent_id;
     const std::string agent_name = live->agent_name;
@@ -989,7 +985,7 @@ void ChatService::complete_turn(const std::string& task_id,
                 last_reply_id = threads_.add_message(thread_id, "agent",
                                                      agent_id, out,
                                                      attachments_json,
-                                                     stats_json);
+                                                     stats_json, task_id.substr(4));
                 posted = true;
             } catch (const std::exception& e) {
                 std::fprintf(stderr,
@@ -999,7 +995,12 @@ void ChatService::complete_turn(const std::string& task_id,
             }
         }
         if (!posted) {
-            live->error = "reply generated but could not be posted";
+            std::lock_guard lk(m_);
+            // Request the cached result on the next heartbeat. Never resubmit.
+            live->activity_kind = "persisting";
+            live->reply_posted = false;
+            by_task_[task_id] = live;
+            return;
         } else {
             // 2026-10-04 (Plan.md §3.6): the response side of the
             // header trail — every posted reply is journaled with a
@@ -1099,7 +1100,8 @@ void ChatService::complete_turn(const std::string& task_id,
     // joined generation-0 rows — close out EVERY row, advancing the
     // read mark past each wake's source message.
     for (auto& d : deliveries_.find_all_by_task(task_id)) {
-        deliveries_.mark_done(d.id);
+        if (!error.empty()) deliveries_.mark_error(d.id,error);
+        else deliveries_.mark_done(d.id);
         if (!d.source_message_id.empty())
             if (auto m = threads_.get_message(d.source_message_id))
                 deliveries_.mark_read(thread_id, agent_id,
@@ -1251,7 +1253,7 @@ void ChatService::watchdog_sweep(
             "unconfirmed after grace — retiring\n",
             v.task_id.c_str(), v.agent_id.c_str());
         if (auto agent = agents_.get_agent(v.agent_id)) {
-            try { hub_.cancel_agent(*agent, v.thread_id); }
+            try { hub_.cancel_agent(*agent, v.thread_id, v.task_id); }
             catch (const std::exception& e) {
                 std::fprintf(stderr,
                     "[chat] ERROR repeating cancel for %.16s: %s\n",
@@ -1365,7 +1367,7 @@ void ChatService::flush_partial(LiveTurn& t) {
 }
 
 int ChatService::cancel_agent_turns(const std::string& agent_id) {
-    std::vector<std::pair<RosterAgent, std::string>> to_cancel;
+    std::vector<std::tuple<RosterAgent, std::string, std::string>> to_cancel;
     std::vector<std::shared_ptr<LiveTurn>> to_flush;
     std::vector<std::string> cancelled_ids;
     int count = 0;
@@ -1384,11 +1386,10 @@ int ChatService::cancel_agent_turns(const std::string& agent_id) {
                 t->cancelling = true;
                 t->cancel_started = std::chrono::steady_clock::now();
                 if (!t->task_id.empty()) {
-                    cancelled_tasks_.insert(t->task_id);
                     cancelled_ids.push_back(t->task_id);
                 }
                 auto agent = agents_.get_agent(t->agent_id);
-                if (agent) to_cancel.emplace_back(*agent, thread_id);
+                if (agent) to_cancel.emplace_back(*agent, thread_id, t->task_id);
                 to_flush.push_back(t);   // Phase 52: keep the commentary
                 ++count;
             }
@@ -1407,13 +1408,13 @@ int ChatService::cancel_agent_turns(const std::string& agent_id) {
             deliveries_.mark_dropped(d.id, "cancelled");
     // Same ordering as cancel_thread: cancels out of the lock, then
     // flush so the interrupt note lands after any in-flight text.
-    for (const auto& [a, tid] : to_cancel) hub_.cancel_agent(a, tid);
+    for (const auto& [a, tid, task] : to_cancel) hub_.cancel_agent(a, tid, task);
     for (auto& t : to_flush) flush_partial(*t);
     return count;
 }
 
 void ChatService::cancel_thread(const std::string& thread_id) {
-    std::vector<RosterAgent> to_cancel;
+    std::vector<std::pair<RosterAgent,std::string>> to_cancel;
     std::vector<std::shared_ptr<LiveTurn>> to_flush;
     std::vector<std::string> cancelled_ids;
     {
@@ -1428,11 +1429,10 @@ void ChatService::cancel_thread(const std::string& thread_id) {
             t->cancelling = true;
             t->cancel_started = std::chrono::steady_clock::now();
             if (!t->task_id.empty()) {
-                cancelled_tasks_.insert(t->task_id);
                 cancelled_ids.push_back(t->task_id);
             }
             auto agent = agents_.get_agent(t->agent_id);
-            if (agent) to_cancel.push_back(*agent);
+            if (agent) to_cancel.emplace_back(*agent,t->task_id);
             to_flush.push_back(t);   // Phase 52: keep the commentary
         }
     }
@@ -1446,7 +1446,7 @@ void ChatService::cancel_thread(const std::string& thread_id) {
     for (const auto& id : cancelled_ids)
         for (auto& d : deliveries_.find_all_by_task(id))
             deliveries_.mark_dropped(d.id, "cancelled");
-    for (const auto& a : to_cancel) hub_.cancel_agent(a, thread_id);
+    for (const auto& [a,task] : to_cancel) hub_.cancel_agent(a, thread_id, task);
     // Phase 52: flush AFTER the lock (ThreadStore lock ordering) and
     // after cancel_agent so the interrupt note lands after any in-flight
     // text. Late results are tombstoned — this is the surviving record.

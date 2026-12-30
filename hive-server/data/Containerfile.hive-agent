@@ -48,13 +48,23 @@ RUN mkdir -p /workspace && chown hive:hive /workspace
 # The brain runs IN the image now. COPY the host-built binary and fix its
 # ELF interpreter for ubuntu (host linkers may emit a different path);
 # runtime libs for hive-brain (sqlite/openssl/zlib/png).
-COPY build/hive-agent/hive-agent /usr/local/bin/hive-agent
+ARG AGENT_BINARY=build/hive-agent/hive-agent
+COPY ${AGENT_BINARY} /usr/local/bin/hive-agent
+# Optional pinned standalone Linux executables. Stage them with
+# hive-server/deploy/stage-agent-clis.py before building a CLI image.
+COPY hive-server/data/cli-bin/ /opt/hive-cli/
 # Phase 71: built-in agent skills (mcp-self-service etc) — scanned via
 # HIVEMIND_SKILLS_DIR-style dir appended to skills_dirs in main.cpp.
 COPY hive-agent/skills /usr/local/share/hive-agent/skills
 RUN apt-get update && apt-get install -y --no-install-recommends \
         patchelf libsqlite3-0 libssl3t64 zlib1g libpng16-16t64 \
-        libpoppler-cpp3 \
+        libpoppler-cpp3 libjpeg8 \
+    && chmod -R a+rX /usr/local/share/hive-agent/skills \
+    && for tool in codex icarus kimi; do \
+        if [ -f /opt/hive-cli/$tool ]; then \
+            chmod 0755 /opt/hive-cli/$tool && ln -s /opt/hive-cli/$tool /usr/local/bin/$tool && runuser -u hive -- "$tool" --version || exit 1; \
+        fi; \
+    done \
     && patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 \
                 /usr/local/bin/hive-agent \
     && chmod 0755 /usr/local/bin/hive-agent \
@@ -96,12 +106,12 @@ RUN pip install --no-cache-dir --break-system-packages playwright \
 
 COPY hive-server/data/hive-screen.sh /usr/local/bin/hive-screen.sh
 COPY hive-server/data/hive-chrome.sh /usr/local/bin/hive-chrome.sh
-RUN chmod +x /usr/local/bin/hive-screen.sh /usr/local/bin/hive-chrome.sh
+RUN chmod 0755 /usr/local/bin/hive-screen.sh /usr/local/bin/hive-chrome.sh
 COPY hive-server/data/openbox-menu.xml /etc/xdg/openbox/menu.xml
 # Computer-use driver — /usr/local/bin, NOT /home/hive (the per-agent
 # home bind mount would mask it).
 COPY hive-server/data/browser_driver.py /usr/local/bin/browser_driver.py
-RUN chmod 0755 /usr/local/bin/browser_driver.py
+RUN chmod 0755 /usr/local/bin/browser_driver.py && chmod 0644 /etc/xdg/openbox/menu.xml
 
 ENV DISPLAY=:99
 

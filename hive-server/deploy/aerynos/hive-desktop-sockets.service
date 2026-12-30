@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh the HiveMind desktop agent's Wayland and audio sockets
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 %h/.local/bin/hive-desktop-sockets.py

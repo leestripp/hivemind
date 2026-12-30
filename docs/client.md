@@ -1,8 +1,11 @@
 # hive-client — GTK4/gtkmm4 native app
 
-The client design is solid and carries over from v1 unchanged in shape:
-it talks ONLY to the hive-server hub over HTTPS (Bearer key from
-`~/.config/hivemind/config.json`).
+The desktop app talks to the [hub API](api.md). It saves connection
+settings in `~/.config/hivemind/config.json`. ChimpFlow handles desktop
+speech separately. CLI executables and logins belong on the agent runtime.
+
+The conversation footer reports CLI context and available quota. Hover for
+details. Edit the agent to change [settings](cli-agents.md#agent-settings).
 
 ## What it shows
 
@@ -12,12 +15,17 @@ it talks ONLY to the hive-server hub over HTTPS (Bearer key from
   expand/collapse. Agents on an offline worker are dimmed.
 - **Threads** — DM and group threads; chat with streaming replies.
 - **Integrated voice** — this is part of the same `hive-client` process and
-  binary; no standalone desktop voice application remains. Selecting an agent
-  opens or reuses its DM. When the configured ChimpFlow gateway and API key
+  binary; no standalone desktop voice application remains. Left-click an agent to
+  open or reuse its DM. Keyboard activation does the same. Right-click
+  opens the agent menu. Choosing an action, moving focus or refreshing
+  the roster leaves voice closed. When the configured ChimpFlow gateway and API key
   are available, the left sidebar
   switches to the voice session while the DM remains visible on the right.
-  **Back** restores Agents/Threads without losing the DM; selecting the same
-  agent again re-enters voice. If ChimpFlow is unavailable, agent selection
+  The halo traces recent voice levels on a luminous ring. It drifts blue at
+  rest, draws cyan particles inward while listening, folds into violet
+  during transcription, turns amber while thinking and radiates mint
+  while speaking. **Back** restores Agents/Threads without losing the DM.
+  Left-clicking the same agent again re-enters voice. If ChimpFlow is unavailable, agent selection
   keeps the ordinary DM behavior. Hub connection settings come from the main
   client; existing voice preferences and per-agent speaker assignments are
   preserved. **Super+Alt+Backspace**
@@ -30,11 +38,11 @@ it talks ONLY to the hive-server hub over HTTPS (Bearer key from
   diagnostic runbook. The voice page also shows the shortcut and a live
   ChimpFlow Online/Offline status card. Agent busy/ready state comes from the
   main window's existing roster snapshots, not a second voice-side roster
-  poll; a shared ready transition restores the idle sphere and Talk control,
+  poll; a shared ready transition restores the idle halo and Talk control,
   hides Cancel, and drains any remaining narration before completing.
 - **Message narration** — readable agent bubbles have a small Play/Stop
   toggle. Play reads that exact message through ChimpFlow with the sender's
-  configured voice, including messages in the Inbox. While narration is active
+  configured voice. While narration is active
   the same button becomes Stop; clicking it immediately silences playback and
   drops the remaining queue. Natural completion restores Play. Clicking another
   bubble interrupts the previous narration, and entering an agent's voice page
@@ -51,10 +59,9 @@ it talks ONLY to the hive-server hub over HTTPS (Bearer key from
 - **Chat images** — image attachments (png/jpg/jpeg/gif/webp) render
   inline, scaled to 480px, click for full-size; downloaded via the hub
   into `~/.cache/hivemind-client/attachments/<thread_id>/` (cached — a
-  thread re-open is offline-fast). Agents attach with their `show_image`
-  tool; user uploads with image extensions render too. Phase 35 added
-  `attach_file`: any workspace artifact (videos included) arrives as a
-  chat attachment — worker-routed downloads pass `?worker=<name>`.
+  thread re-open is offline-fast). Agent `attach_file` calls and
+  user uploads appear on the source thread. Worker downloads include
+  `?worker=<name>`.
   Attachment-only messages (no caption) render their attachments normally.
 - **Files and uploads** — non-media attachments show a filename/size chip
   with open and Save-to-Downloads actions. Images larger than 1024 px on
@@ -88,15 +95,26 @@ it talks ONLY to the hive-server hub over HTTPS (Bearer key from
   render as a card: big round play/pause button + filename + size,
   opens the file in the desktop's assigned media player (no in-process
   audio decoder).
-- **Agent management** — create/edit agents, choose their runtime and
-  model, inspect execution history, and migrate them between workers.
-  Tool calls execute autonomously; there is no approval inbox.
-- **Skills page** — browse the hub's library, install from the registry,
-  installation for every agent; agents own their workspace/private skills.
+- **Agent management** — choose a worker and runtime, select a CLI engine
+  and configure model, thinking, command approvals, access and features. Inspect activity
+  and use the web console to migrate idle teammates. See [CLI setup](cli-agents.md).
+- **Skills** — install curated starters across the fleet. Shared copies
+  belong to the workspace and private copies to the agent home.
 - **Computer use** — watch an agent's browser live (worker-hosted
   browser containers), take over logins, hand control back.
 
 ## Conversation and composer reliability
+
+**Send** or Enter queues work. **Steer** sends text to one running CLI
+turn. When several teammates can accept guidance, use the target picker.
+Pending attachments disable Steer. Send them as a new message. A stale
+target never queues a replacement message. Check the thread before
+retrying an uncertain request.
+
+On the voice page, press **Steer** while the agent is thinking or speaking
+to stop local narration and record guidance. Submit the take for that
+same task. Leaving the thread or returning to the roster preserves the
+reply destination. See [voice controls](../hive-client/voice/README.md).
 
 - Agent clicks, thread clicks, new-thread creation, and test automation share
   one conversation-activation path. Opening a DM accepts either the canonical
@@ -129,6 +147,6 @@ it talks ONLY to the hive-server hub over HTTPS (Bearer key from
   skill creation and task saves stay off the GTK thread. Widget-lifetime
   guards cover deferred touches.
 - UiApi (`HIVEMIND_UI_PORT`, default 8481): headless control for tests —
-  see client_api.md.
-- The client never sees containers, MCP, or LLM credentials — those live
-  on the worker side.
+  see [local automation](client_api.md).
+- The hub manages placement and vault grants. Native CLI credentials live
+  in the agent account. The desktop never needs a model credential.

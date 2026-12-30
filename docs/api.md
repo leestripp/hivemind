@@ -1,52 +1,109 @@
 # hive-server API
 
-The hub is a comms router. Its API serves the client (GTK app and web UI)
-and the workers' control plane. All endpoints require a Bearer API key
-except `/api/health`.
+GTK, Android and the web console call the hub over HTTP(S). Send
+`Authorization: Bearer <key>` for `/api/*` requests. The health probe
+`/api/health` is public. The OAuth callback uses one-time state. Read-only
+keys cannot post messages. Key management, `/api/secrets`, share audits,
+migration and container exec require admin access. The [worker WebSocket](hive-worker.md#connection)
+uses its own enrollment key on a separate listener.
 
-## Threads & messages (unchanged shape)
+## Threads and messages
+
+All replies, files and accepted steering stay in the originating thread.
+See [CLI agents](cli-agents.md) for the optional `cli` roster field, runtime
+capabilities, delivery acknowledgements and compatibility.
 
 | Endpoint | Notes |
 |----------|-------|
 | `GET /api/threads` / `POST /api/threads` | list / create (agent_ids + title) |
-| `GET /api/deliveries?agent=&state=&limit=` | durable delivery queue (Phase 66): every agent wake/relay with state (`queued`/`dispatched`/`done`/`error`/`dropped`/`expired`), `read` receipt, timestamps and error text — the message-loss diagnosis surface |
-| `GET /api/shares?agent=` | agent-to-agent file shares (2026-10-11, admin scope): metadata audit surface for the `share_file` tool — sender/target/size/state (`active`/`revoked`)/fetch counters; blob contents never transit the hub (staged on the sender's worker) |
+| `POST /api/threads/:id/steer` | Send `{"body":"…","task_id":"cli-…","source":"user"}` for a live activity turn with `can_steer`. Voice may use `source:"voice"`. Text only, 1–16384 bytes. 201 stores accepted text without a wake, 409 unavailable or stale, 504 uncertain. Never retry automatically. |
+| `GET /api/deliveries?agent=&state=&limit=` | durable delivery queue (Phase 66): every agent wake/relay with state (`queued`/`dispatched`/`done`/`error`/`dropped`/`expired`), `read` receipt, timestamps, stage, error_code and error text — the message-loss diagnosis surface |
+| `GET /api/shares?agent=` | agent-to-agent file shares (2026-10-11, admin scope): metadata audit surface for the `share_file` tool — sender/target/size/state (`active`/`revoked`)/fetch counters; cross-rig fetch relays bytes without storing them in the hub DB (staged on the sender's worker) |
 | `GET /api/threads/:id/messages?after=` | incremental poll |
-| `POST /api/threads/:id/messages` | user message → hub routes a `task` to each agent participant's worker. Optional `"source": "user"|"voice"` (message header, Plan.md); anything else → 400 |
-| `GET /api/threads/:id/activity` | live turn state (streamed deltas, busy flags, elapsed/quiet time, LLM/tool phase, repeated-tool count and warning-only `stalled`) — fed by worker `task_delta`/`task_progress` events |
-| `POST /api/threads/:id/cancel` | cancel in-flight turns + mute agent fan-in on the thread (~10 min) — the right-click Stop path |
+| `POST /api/threads/:id/messages` | enqueue a user message for eligible participants. Optional `"source":"user"` or `"source":"voice"`; anything else → 400 |
+| `GET /api/threads/:id/activity` | `turns[]` with `task_id`, `can_steer`, `sequence`, `error_code` and live state (streamed deltas, busy flags, elapsed/quiet time, LLM/tool phase, repeated-tool count and warning-only `stalled`) — fed by worker `task_delta`/`task_progress` events |
+| `POST /api/threads/:id/cancel` | cancel in-flight turns + mute agent fan-in on the thread (~10 min) |
 | `GET /api/threads` | each thread carries `unread`: non-user messages newer than the persisted `user` read mark (no mark → all) — the client's badge count, survives restarts. `unread` is gated to user-relevant threads (2026-10-01): kind `user`/kind `dm`, or any group the user has posted in — pure agent-to-agent threads always report 0. Also `group_id`: custom thread-group id or null (= smart group derived from `kind`) |
 | `GET /api/thread-groups` | user's custom thread groups (id/name/position/member_count) |
 | `POST /api/thread-groups` | create group `{name}` → 201 `{id}` |
 | `PATCH /api/thread-groups/:id` | rename `{name}` |
 | `DELETE /api/thread-groups/:id` | delete group; members revert to their smart groups (202) |
 | `PUT /api/threads/:id/group` | move thread: `{"group_id":"…"}` into a custom group, `null`/absent back to smart. Folders — one group per thread |
-| `POST /api/threads/:id/read` | the user viewed the thread → advances ONLY the reserved `user` read mark (202). Never flips agent-addressed delivery receipts — those key off each target agent's own mark; messages addressed to the user (inbox) are the ones this mark governs. Idempotent, monotonic |
+| `POST /api/threads/:id/read` | the user viewed the thread → advances ONLY the reserved `user` read mark (202). Never flips agent-addressed delivery receipts — those key off each target agent's own mark. Idempotent, monotonic |
 | `POST /api/threads/:id/attachments` | user upload into the shared attachment store |
 | `GET /api/files/download?path=[&worker=]` | attachment/file download (image MIME inline — Phase 34); `worker` routes to a worker-hosted store (Phase 35 agent attachments) |
 
-Message records carry an `attachments` array. Two origins: user uploads
-(above) and agent `attach_file` tool calls — the worker sweeps
-`/workspace/attachments/<thread>/outgoing/` at turn end and the hub
-stores the records with the reply message (injecting the worker name).
+Message records carry an `attachments` array. The worker promotes
+`attach_file` output from `attachments/<thread>/outgoing/` immediately or
+at completion. The hub adds the worker name for download. Retired global
+messages have no chat route. The reserved `user` read mark remains active.
+
+### Steering
+
+1. Read `GET /api/threads/:id/activity`. Select one live `turns[]` entry with
+   `can_steer: true`. Use that exact task ID even in a multi-agent thread.
+2. POST the following JSON to `/api/threads/:id/steer`. Omit `source` for
+   user input or use `"voice"` for a transcript.
+
+   ```json
+   {"task_id":"cli-<uuid>","body":"Use the smaller data set.","source":"user"}
+   ```
+
+| HTTP | Meaning |
+|---|---|
+| 201 | Native acceptance. Returns `message_id`, `task_id` and `steered: true`. No new wake. |
+| 400 | Invalid payload, attachments, unknown source or blank/oversize text. Maximum 16,384 bytes. |
+| 404 | Unknown thread. |
+| 409 | Task absent, stale, cancelling or unavailable. Nothing queued. |
+| 504 | No confirmed outcome within the six-second acknowledgement window. Check the thread before retrying. |
+
+## Phone notifications
+
+`POST /api/notifications` accepts `agent_id`, `app`, `title` and `text`.
+The hub appends a silent system message to the agent's DM. A successful
+request returns 201 with `message_id` and `thread_id`. Notifications
+do not start a model turn. Pending notifications become context on the
+next DM wake. See [Android](android.md#notification-relay).
 
 ## Roster
 
-| Endpoint | Notes |
-|----------|-------|
-| `GET /api/agents` | list; includes `worker` placement + live status |
-| `POST /api/agents` | create (name, role, model, worker, memory, cpus, host_tcp_ports) |
-| `PATCH /api/agents/:id` | role/model/worker/mcp_servers/skills/memory/cpus/host_tcp_ports edits |
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/agents` | Roster with worker placement, `busy` and `state`. CLI profiles also expose `cli_status`. |
+| `GET /api/agents/:id` | Individual roster settings and `cli_status` for a CLI agent. |
+| `POST /api/agents` | Create with name, role and worker. `cli` defaults to Codex on creation. |
+| `POST /api/agents/:id/approval` | Send `{"task":"cli-…","id":"1","approved":true}` for the current request. One client can claim it. A stale or unavailable request returns 409. |
+| `PATCH /api/agents/:id` | Update profile, role, placement, assigned MCP servers or resource settings. |
+| `DELETE /api/agents/:id` | Remove the agent and its authored messages, cancel active work and request worker cleanup. Back up first. |
+| `GET /api/agents/activity` | Active turns across threads, keyed by agent ID under `agents`. |
+| `POST /api/agents/:id/cancel` | Interrupt the agent's live work. Returns `cancelled` count. |
+| `POST /api/agents/:id/start` and `POST /api/agents/:id/stop` | Request supervisor startup or shutdown on its worker. |
 
-Both also accept `host_agent`; see [host-agents.md](host-agents.md).
-The hub returns 409 when the worker lacks the `host_agents` capability.
-Runtime selection needs no command-approval or typed-acknowledgment field.
-| `DELETE /api/agents/:id` | remove (worker reaps the container); cancels its live turns and deletes **all** agent-authored messages across the User Inbox, DMs, group and pair threads. User, system and other agents’ messages are preserved; the response includes `messages_deleted` |
-| `GET /api/agents/:id/activity` | per-agent live state; `/api/agents/activity` exposes the same progress diagnostics across all agents |
+`host_agent` controls execution on the bare host. It is independent of
+the CLI engine. The hub rejects unsupported host placement with 409.
+Read [host privileges](host-agents.md) before enabling it.
 
-Moving an agent to another worker = PATCH worker; the hub re-homes the
-agent (old worker stops it, new worker spawns it, history volume is
-worker-local so cross-worker moves start fresh unless migrated manually).
+### CLI profile and migration
+
+Example PATCH body
+
+```json
+{"cli":{"engine":"icarus","model":"","effort":"","features":{"brain":"hive","web_search":"off"}}}
+```
+
+Supported engines are `codex`, `icarus` and `kimi`. Send the desired profile
+as one object. Omitting `cli` on PATCH preserves it. Empty profiles are invalid.
+Blank `cli.model` means CLI default. An effort requires an
+explicit model. Inspect `cli_status` for profile, capabilities and setup
+errors. See [feature choices](cli-agents.md#roster-and-context).
+
+Use `POST /api/agents/:id/migrate` with
+`{"target_worker":"rig2","target_type":"container"}` for a managed move.
+It returns 202 and `job_id`. Inspect `GET /api/migrations` or
+`GET /api/migrations/:id` and request cancellation via
+`POST /api/migrations/:id/cancel`. A plain placement edit does not transfer
+files. Drain the agent, provision the destination CLI and account, and
+leave rollback enabled. Only portable personal notes move with CLI agents.
 
 Per-agent container resources (Phase 69): `memory` is a podman size
 string (`"4g"`, `"1536m"`; `""` = worker default 4g) and `cpus` a core
@@ -104,21 +161,17 @@ disables warnings but not explicit-cancel recovery or queue maintenance.
 |----------|-------|
 | `GET /api/workers` | list with online status + last_seen |
 | `DELETE /api/workers/:name` | decommission |
-Worker-scoped model/secret management routes and their `model_ctl` relay
-were removed after the Phase-43 hub registry became authoritative. They
-were not part of task dispatch in the final implementation. Use the hub
-provider/model routes below. Old worker-local files are not deleted.
 
 Worker enrollment is **CLI-only** (admin runs it on the hub host):
 `hive-server enroll-worker <name>` prints the raw `hmwk_` key ONCE
 (SHA-256 hashed in workers.db). The worker then dials OUT:
 
 ```
-hive-worker --server wss://<server> --key hmwk_... --name <name>
+hive-worker --server wss://<server> --key-file ~/.config/hivemind/worker.key --name <name>
 ```
 
 Worker channel: **dedicated WebSocket port** (`worker_ws_port`, default
-8423), path `/api/workers/channel`. See `docs/hive-worker.md` for the
+8423), path `/api/workers/channel`. See [worker protocol](hive-worker.md) for the
 full op inventory.
 
 ## System telemetry
@@ -136,50 +189,28 @@ connections are opened. Older workers stay online and appear with
 `telemetry: false` until upgraded. The System page uses worker sections when
 workers are enrolled and the original hub view only as a no-worker fallback.
 
-## Models & credentials
+## Models and credentials
 
-The hub owns the current LLM configuration in
-`~/.local/share/hivemind/llm.db`, including provider API keys. Protect
-the hub home and backups, and use authenticated TLS worker channels when
-workers are off-host. At dispatch the resolved provider configuration is
-injected into each task's `llm` object and relayed by the worker to
-hive-agent. `GET /api/models` reads this hub registry and supplies model
-choices to clients. Blank agent model selects the hub default. Explicit model names on
-agent create/patch must resolve in this registry; unknown names are
-rejected with HTTP 400 instead of spawning an agent that cannot dispatch.
+CLI accounts and model catalogs belong to the selected runtime. The hub
+persists `cli` preferences. See [settings and approval policies](cli-agents.md#agent-settings).
+`cli_status.models[]` supplies `id` and `levels` for the active CLI.
+`cli_status.usage` is a live snapshot. `cli_status.approval` carries the
+pending `id`, `task`, `thread_id` and action `detail`. All are optional.
+Vault grants are independent of model access.
 
-### Hub model registry (Phase 43 — the authoritative path)
+### Vault grants
 
-These are hub control-plane endpoints for configuration clients. They are
-not tools exposed to a running hive-agent: the hub resolves provider/model
-configuration into each task's `llm` block, and the agent cannot change its
-own provider/model through these routes. Bearer-scope labels such as
-`agent` belong to API credentials, not to the runtime agent's capabilities.
+| Endpoint | Behavior |
+|---|---|
+| `GET /api/secrets` | List secret metadata and grants without returning values |
+| `POST /api/secrets` | Create a named, typed entry. Duplicate names return 409. |
+| `DELETE /api/secrets/:name` | Delete the secret and cascade grant removal |
+| `GET /api/agents/:id/secrets` | List names granted to a teammate |
+| `POST /api/agents/:id/secrets` | Set `{"name":"example","granted":true}` or explicitly send `false` to revoke |
 
-
-`GET/POST /api/providers`, `GET/POST/DELETE /api/models`,
-`POST /api/models/default` manage the hub-owned registry (llm.db); the
-resolved provider config is injected into every task frame (`op.llm`).
-Model records carry `thinking_level` (2026-10-01): `""` = provider/model
-default, else `none|low|high|max`. There is NO provider API that
-advertises which thinking levels a model supports (OpenAI's `/v1/models`
-returns only id/created/owned_by; OpenAI `reasoning_effort`, Anthropic
-thinking budgets and Moonshot `thinking.effort` are all send-time,
-provider-specific) — so it is an editor field, validated
-`default|none|low|high|max`, and the engine's provider plugin silently
-ignores a level the model rejects. `POST /api/agents` / `PATCH
-/api/agents/:id` accept an agent-level `thinking_level` override (`""` =
-inherit from model, `"default"` = clear, else set); at dispatch the
-override wins, else the model's, and the effective value rides
-`op.llm.thinking_level` to the agent, which applies it via its runtime
-`set_thinking_level`.
-
-`POST /api/providers/:name/discover` fetches `{host}/v1/models` and
-populates context/default-temperature metadata from the provider response,
-with the hub's Moonshot/MiniMax catalog filling omitted values. This
-includes `kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed` (1M context,
-fixed temperature 1.0). Re-discovery preserves each model's
-`thinking_level` and any previously known metadata the provider omitted.
+Grant changes refresh the agent's spawn configuration. CLI tools cannot
+read raw credentials or create vault entries. Use [granted integrations](cli-agents.md#messages-tools-and-credentials)
+and keep credentials out of task text and tool histories.
 
 ## Skills
 
@@ -190,7 +221,7 @@ fixed temperature 1.0). Re-discovery preserves each model's
 | `POST /api/skills/install` | `{"name":"catalog-entry"}` → writable workspace copies for all agents |
 | `DELETE /api/skills/:name` | Uninstall for all agents; every enrolled worker must be online |
 
-There are no per-agent skill switches. Agents create and edit shared workspace
+Installation is fleet-wide. The CLI profile independently controls which skills integration a teammate uses. Agents create and edit shared workspace
 skills and private skills themselves; the hub does not inventory them. Offline
 workers receive missing installed starters automatically on reconnect. Existing
 workspace copies are preserved, so reconnects do not undo agent corrections.
@@ -213,7 +244,5 @@ See `docs/design.md` for the exact idle and crash-recovery semantics.
 
 ## Autonomous execution
 
-Agents execute valid tool calls directly under their configured runtime
-identity. There is no command-approval queue or approval-rules API. Legacy
-`require_approval`, `auto_approve`, and approval-frame input is inert;
-historical approval databases/files are not used to gate execution.
+Native command approvals follow the selected CLI profile. A decision applies
+once to its originating turn. Host provisioning and vault grants stay separate.

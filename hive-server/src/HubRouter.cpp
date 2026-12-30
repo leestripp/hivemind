@@ -2,10 +2,12 @@
 // roster/threads, workers, and the client. See HubRouter.h.
 
 #include "hivemind/HubRouter.h"
+#include "hivemind/CliProfile.h"
+#include "hivemind/DbUtil.h"
 #include "hivemind/RoutineStore.h"
 #include "hivemind/TriggerStore.h"
 #include "hivemind/Schedule.h"
-#include "hivemind/LlmStore.h"
+
 #include "hivemind/AgentStore.h"
 #include "hivemind/ContainerManager.h"
 #include "hivemind/SecretStore.h"
@@ -99,82 +101,85 @@ nlohmann::json secret_create_apply(hivemind::SecretStore& secrets,
     return {{"ok", true}, {"created", name}, {"type", type}};
 }
 
-nlohmann::json user_inbox_snapshot(ThreadStore& threads,
-                                   AgentStore& agents, int limit) {
-    nlohmann::json out = nlohmann::json::array();
-    bool has_more = false;
-    auto msgs = threads.list_messages_window(kUserThreadId, "", limit,
-                                             has_more);
-    for (const auto& m : msgs) {
-        std::string who = m.sender_id;
-        if (auto a = agents.get_agent(m.sender_id)) who = a->name;
-        out.push_back({{"sender", who},
-                       {"text", m.body},
-                       {"created_at", m.created_at}});
+bool HubRouter::dispatch_cli(const RosterAgent& agent, const std::string& thread,
+                             const std::string& text, const std::string& task) {
+    {
+        std::lock_guard lk(m_);
+        if(pending_spawn_.contains(agent.id))return false;
     }
-    return out;
+    if (agent.cli.empty() || !supports_cli(agent.worker,agent.cli) ||
+        cli_status(agent.id).value("profile",json::object())!=agent.cli) return false;
+    bool more=false;
+    std::string history;
+    auto recent=threads_.list_messages_window(thread,"",12,more);
+    int remaining=2;
+    for(auto it=recent.rbegin();it!=recent.rend()&&remaining>0;++it){
+        if(it->sender_kind!="agent"||it->sender_id!=agent.id)continue;
+        history=background_field({{"text",it->body}},"text",1000)+"\n"+history;
+        --remaining;
+    }
+    return channel_.send(agent.worker, {{"op","task"},{"agent_id",agent.id},{"id",task},{"handoff",history},
+        {"thread_id",thread},{"text",text},{"cli",agent.cli},
+        {"roster",agent_directory_json(agents_.list_agents())}});
 }
 
-std::string HubRouter::dispatch(const RosterAgent& agent,
-                                const std::string& thread_id,
-                                const std::string& text) {
-    std::string task_id;
+std::string HubRouter::steer(const std::string& worker,const std::string& agent,
+                             const std::string& thread,const std::string& task,const std::string& text){
+    const auto id=hivemind::db::uuid_v4();
+    std::future<bool> result;
     {
-        std::lock_guard<std::mutex> lk(m_);
-        task_id = "t-" + std::to_string(next_task_++);
+        std::lock_guard lk(m_);
+        if(guidance_.size()>=64)return "busy";
+        auto& pending=guidance_[id];
+        pending.worker=worker;
+        pending.agent=agent;
+        pending.task=task;
+        result=pending.acknowledgement.get_future();
     }
-    // Phase 40: carry the company roster with every task so agents can
-    // discover each other (list_agents tool). Without it an agent told
-    // to "message Forge" had no way to learn who exists and looped
-    // trying to call a nonexistent directory tool (2026-09-07 incident).
-    json roster = agent_directory_json(agents_.list_agents());
-    json op = {{"op", "task"},
-               {"agent_id", agent.id},
-               {"id", task_id},
-               {"thread_id", thread_id},
-               {"roster", roster},
-               {"user_inbox", user_inbox_snapshot(threads_, agents_)},
-               {"text", text}};
-    // Phase 43: the hub owns provider/model config. Resolve the agent's
-    // model ("" = hub default) and inject the full provider config into
-    // the frame — the brain upserts it into its settings store before the
-    // turn, so any model runs on any machine and config changes are live.
-    if (llm_) {
-        LlmModelInfo mi;
-        auto prov = llm_->resolve(agent.model, &mi);
-        if (prov) {
-            // 2026-10-01: effective thinking level — the agent's override
-            // wins, else the model's own setting ("" = provider default).
-            // There is no generic provider discovery for this, so both are
-            // editor fields (Plan.md); the plugin ignores unsupported ones.
-            const std::string thinking =
-                agent.thinking_level.empty() ? mi.thinking_level
-                                             : agent.thinking_level;
-            op["llm"] = {{"provider", prov->name}, {"host", prov->host},
-                         {"api_key", prov->api_key},
-                         {"chat_endpoint", prov->chat_endpoint},
-                         {"plugin", prov->plugin},
-                         {"model", mi.name},
-                         {"model_id", mi.model_id.empty() ? mi.name : mi.model_id},
-                         {"max_context", mi.max_context},
-                         {"temperature", mi.temperature},
-                         {"thinking_level", thinking}};
-        } else {
-            std::cerr << "[hub] dispatch: no LLM config for model '"
-                      << (agent.model.empty() ? "(default)" : agent.model)
-                      << "' — register providers/models first (agent "
-                      << agent.name << ")\n";
-            return "";
-        }
+    std::string status="unknown";
+    try{
+        if(!channel_.send(worker,{{"op","steer"},{"id",id},{"task",task},{"thread_id",thread},
+                                 {"agent_id",agent},{"text",text}}))status="offline";
+        else if(result.wait_for(std::chrono::seconds(6))==std::future_status::ready)
+            status=result.get()?"accepted":"rejected";
+    }catch(...){}
+    std::lock_guard lk(m_);
+    guidance_.erase(id);
+    return status;
+}
+
+bool HubRouter::answer_approval(const std::string& agent, const std::string& task,
+                                const std::string& id, bool approved) {
+    auto status = cli_status(agent);
+    const auto worker = status.value("worker","");
+    const auto pending = status.value("approval", json::object());
+    auto thread = pending.value("thread_id","");
+    if (!chat_ || id.empty() || pending.value("id","") != id || pending.value("task","") != task ||
+        !chat_->owns_turn(task, agent, worker, thread)) return false;
+    {
+        std::lock_guard lock(m_);
+        auto it = cli_status_.find(agent);
+        if (it == cli_status_.end() || it->second.value("approval",json::object()) != pending)
+            return false;
+        it->second.erase("approval"); // Only one client can claim this request.
     }
-    if (!channel_.send(agent.worker, op)) {
-        std::cerr << "[hub] dispatch failed: worker '" << agent.worker
-                  << "' offline (agent " << agent.name << ")\n";
-        return "";
+    return channel_.send(worker,{{"op","approval_reply"},{"agent_id",agent},{"thread_id",thread},
+                                 {"task",task},{"id",id},{"approved",approved}});
+}
+
+void HubRouter::recover_worker(const std::string& worker) {
+    if (!chat_) return;
+    for (const auto& [aid,turn] : chat_->agent_activity()) {
+        if (turn.worker == worker && turn.task_id.starts_with("cli-"))
+            channel_.send(worker,{{"op","task_resume"},{"agent_id",aid},
+                {"thread_id",turn.thread_id},{"task",turn.task_id},{"cancel",turn.cancelling}});
     }
-    std::lock_guard<std::mutex> lk(m_);
-    tasks_[task_id] = {agent.id, agent.worker};
-    return task_id;
+}
+
+json HubRouter::cli_status(const std::string& agent_id) const {
+    std::lock_guard lk(m_);
+    const auto it=cli_status_.find(agent_id);
+    return it==cli_status_.end()?json::object():it->second;
 }
 
 nlohmann::json trigger_request_apply(TriggerStore& triggers,
@@ -457,19 +462,26 @@ void HubRouter::handle_secret_req(const std::string& worker,
 }
 
 void HubRouter::cancel_agent(const RosterAgent& agent,
-                             const std::string& thread_id) {
-    (void)thread_id;   // cancel is per-agent (hive-agent cancels its
-                       // current turn; it runs one turn at a time)
-    channel_.send(agent.worker,
-                  {{"op", "cancel"}, {"agent_id", agent.id}});
+                             const std::string&, const std::string& task) {
+    if (task.empty()) return;
+    channel_.send(agent.worker, {{"op","cancel"},{"agent_id",agent.id},{"task",task}});
+}
+
+bool HubRouter::supports_cli(const std::string& worker, const json& profile) const {
+    return channel_.supports_cli(worker, profile);
 }
 
 void HubRouter::spawn_agent(const RosterAgent& agent) {
+    if (!supports_cli(agent.worker, agent.cli))
+        throw std::runtime_error("CLI engine unavailable on worker");
+    {
+        std::lock_guard lk(m_);
+        states_[agent.id]="starting";
+        cli_status_.erase(agent.id);
+    }
     if (!channel_.send(agent.worker, spawn_frame(agent)))
         throw std::runtime_error("worker '" + agent.worker +
                                  "' is offline");
-    std::lock_guard<std::mutex> lk(m_);
-    states_[agent.id] = "starting";
 }
 
 void HubRouter::push_spawn(const std::string& agent_id) {
@@ -518,6 +530,7 @@ void HubRouter::stop_agent(const RosterAgent& agent) {
                   {{"op", "agent_stop"}, {"agent_id", agent.id}});
     std::lock_guard<std::mutex> lk(m_);
     states_[agent.id] = "down";
+    cli_status_.erase(agent.id);
 }
 
 bool HubRouter::worker_online(const std::string& name) const {
@@ -532,6 +545,7 @@ void HubRouter::remove_agent(const RosterAgent& agent) {
                    {"host_agent", agent.host_agent}, {"name", agent.name}});
     std::lock_guard<std::mutex> lk(m_);
     states_.erase(agent.id);
+    cli_status_.erase(agent.id);
 }
 
 json HubRouter::spawn_frame(const RosterAgent& agent) const {
@@ -544,6 +558,7 @@ json HubRouter::spawn_frame(const RosterAgent& agent) const {
     // the worker writes them into the 0600 env file, nothing else.
     std::string secret_env;
     try {
+        if(hivemind::cli::resolved(agent.cli)["secrets"]!="off")
         for (auto& [k, v] :
              ContainerManager::secret_store().env_for_agent(agent.id))
             secret_env += k + "=" + v + "\n";
@@ -551,9 +566,8 @@ json HubRouter::spawn_frame(const RosterAgent& agent) const {
     return {{"op", "agent_spawn"},
             {"agent_id", agent.id},
             {"name", agent.name},
+            {"cli", agent.cli},
             {"secret_env", secret_env},
-            {"model", agent.model},          // roster name; task llm wins
-            {"provider", ""},                // legacy spawn shape only
             {"system_prompt", agent.role},
             {"mcp_servers", mcp},
             {"image", ""},                  // "" = worker default (v2)
@@ -569,7 +583,12 @@ json HubRouter::spawn_frame(const RosterAgent& agent) const {
 
 void HubRouter::reconcile_worker(const std::string& worker) {
     for (const auto& a : agents_.list_agents()) {
-        if (a.worker != worker) continue;
+        if (a.worker != worker || !supports_cli(worker, a.cli)) continue;
+        if(chat_&&chat_->agent_busy(a.id)){
+            std::lock_guard lk(m_);
+            pending_spawn_.insert(a.id);
+            continue;
+        }
         if (!channel_.send(worker, spawn_frame(a)))
             return;   // went away mid-reconcile
         std::cerr << "[hub] agent_spawn -> " << worker << ": "
@@ -581,6 +600,12 @@ void HubRouter::on_heartbeat(const std::string& worker,
                              const json& agents) {
     if (!agents.is_object()) return;
     flush_pending_spawns();
+    if(chat_){
+        for(const auto& [aid,turn]:chat_->agent_activity())
+            if(turn.worker==worker && turn.activity_kind=="persisting")
+                channel_.send(worker,{{"op","task_resume"},{"agent_id",aid},
+                    {"thread_id",turn.thread_id},{"task",turn.task_id}});
+    }
     std::lock_guard<std::mutex> lk(m_);
     last_seen_[worker] = std::chrono::steady_clock::now();
     for (auto it = agents.begin(); it != agents.end(); ++it)
@@ -607,10 +632,63 @@ void HubRouter::on_worker_frame(const std::string& worker,
     const std::string op = frame.value("op", "");
     const std::string agent_id = frame.value("agent", "");
 
-    if (op == "task_delta") {
-        if (chat_) chat_->append_delta(frame.value("task", ""),
-                                       frame.value("text", ""));
+    const auto task_id = frame.value("task","");
+    if(op=="steer_result"){
+        std::lock_guard lk(m_);
+        auto it=guidance_.find(frame.value("id",""));
+        if(it!=guidance_.end() && it->second.worker==worker && it->second.agent==agent_id &&
+           it->second.task==task_id){
+            it->second.acknowledgement.set_value(frame.value("accepted",false));
+            guidance_.erase(it);
+        }
         return;
+    }
+    const bool cli_task = task_id.starts_with("cli-");
+    if (op.starts_with("task_") && !cli_task) return;
+    if (cli_task && op.starts_with("task_")) {
+        if (!chat_ || !chat_->owns_turn(task_id,agent_id,worker,frame.value("thread_id",""))) {
+            // Already committed, dropped, or unrelated to this connection.
+            if (op=="task_result")
+                channel_.send(worker,{{"op","result_ack"},{"task",task_id},{"agent_id",agent_id}});
+            return;
+        }
+        if (op == "task_approval" || op == "task_result") {
+            std::lock_guard lock(m_);
+            auto it = cli_status_.find(agent_id);
+            if (it != cli_status_.end() && it->second.value("worker","") == worker) {
+                auto& status = it->second;
+                auto detail = frame.value("detail","");
+                if (op == "task_result" || detail.empty()) status.erase("approval");
+                else if (detail.size() <= 2048 && !frame.value("id","").empty())
+                    status["approval"] = {{"task",task_id},{"thread_id",frame.at("thread_id")},
+                                          {"id",frame.at("id")},{"detail",detail}};
+            }
+            if (op == "task_approval") return;
+        }
+        if (op == "task_usage") {
+            // The owning live turn was verified above. Never advance the
+            // assistant text sequence or watchdog for optional telemetry.
+            if (!frame.contains("usage") || !frame.at("usage").is_object()) return;
+            std::lock_guard lk(m_);
+            auto it = cli_status_.find(agent_id);
+            if (it != cli_status_.end() && it->second.value("worker", "") == worker)
+                it->second["usage"] = frame.at("usage");
+            return;
+        }
+        if (op=="task_ack") {
+            chat_->acknowledge(task_id,frame.value("stage",""),"");
+            return;
+        }
+        if (op=="task_delta" || op=="task_snapshot") {
+            if (op=="task_snapshot" && frame.contains("stage"))
+                chat_->acknowledge(task_id,frame.value("stage",""),"");
+            if (!chat_->append_delta(task_id,frame.value("text",""),frame.value("seq",uint64_t{0}),
+                                     op=="task_snapshot"))
+                channel_.send(worker,{{"op","task_resume"},{"task",task_id},{"agent_id",agent_id}});
+            return;
+        }
+        if (op=="task_result")
+            chat_->acknowledge(task_id,"completed",frame.value("error_code",""));
     }
     if (op == "task_progress") {
         if (chat_)
@@ -671,10 +749,6 @@ void HubRouter::on_worker_frame(const std::string& worker,
     }
     if (op == "task_result") {
         const std::string task = frame.value("task", "");
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            tasks_.erase(task);
-        }
         // Phase 35: worker ships attachment records minus the worker
         // field (it doesn't know its hub-side name) — inject it here so
         // clients can fetch via /api/files/download?worker&path.
@@ -704,9 +778,9 @@ void HubRouter::on_worker_frame(const std::string& worker,
             triggers_->set_background_active(agent_id,
                 std::max(0, frame.value("background_active", 0)));
         if (chat_) chat_->complete_turn(task, frame.value("body", ""),
-                                        frame.value("error", ""), atts,
-                                        frame.value("thread_id", ""),
-                                        agent_id, stats);
+                                        frame.value("error", ""), atts, stats);
+        if (cli_task && !chat_->owns_turn(task_id,agent_id,worker,""))
+            channel_.send(worker,{{"op","result_ack"},{"task",task_id},{"agent_id",agent_id}});
         // 2026-10-22 (bug sweep 3): flush AFTER complete_turn — the
         // LiveTurn is retired inside it, so agent_busy() finally reports
         // idle. Flushing before meant the agent still looked mid-turn
@@ -736,10 +810,20 @@ void HubRouter::on_worker_frame(const std::string& worker,
         return;
     }
     if (op == "agent_status") {
+        auto owner=agents_.get_agent(agent_id);
+        if(owner && owner->worker!=worker)return;
         const std::string st = frame.value("state", "");
         {
             std::lock_guard<std::mutex> lk(m_);
             states_[agent_id] = st;
+            if(st=="down" || (st=="restarting" && !cli_status_[agent_id].contains("error_code")))
+                cli_status_.erase(agent_id);
+            if (frame.contains("capabilities") && frame["capabilities"].is_object()){
+                cli_status_[agent_id]=frame.at("capabilities");
+                cli_status_[agent_id]["worker"]=worker;
+            }
+            if (frame.contains("error_code"))
+                cli_status_[agent_id]={{"error_code",frame.at("error_code")}};
         }
         // A stopped brain cannot still be waiting for its managed children.
         // Do not clear on "ready": workers can reconcile an existing agent
@@ -795,23 +879,7 @@ void HubRouter::on_worker_frame(const std::string& worker,
                 if (auto by_name = agents_.get_agent_by_name(target))
                     target = by_name->id;
             }
-            // Phase 44: an agent addressing the human via message_agent
-            // (target "user"/"human"/unresolvable) is REDIRECTED to the
-            // User Inbox instead of failing. Before this, agents trying
-            // to PM the user improvised into group threads, fanned in to
-            // every participant and looped endlessly (2026-09-09).
-            if (!agents_.get_agent(target)) {
-                try {
-                    chat_->post_user_inbox_message(agent_id,
-                                                   frame.value("text", ""));
-                    std::cerr << "[hub] agent_msg target '" << target
-                              << "' unresolved -> user inbox\n";
-                } catch (const std::exception& e) {
-                    std::cerr << "[hub] agent_msg->inbox failed: "
-                              << e.what() << "\n";
-                }
-                return;
-            }
+            if (!agents_.get_agent(target)) return;
             try {
                 chat_->post_agent_message(agent_id, target,
                                           frame.value("text", ""));
@@ -819,23 +887,6 @@ void HubRouter::on_worker_frame(const std::string& worker,
                 std::cerr << "[hub] agent_msg failed: " << e.what() << "\n";
             }
         }
-        return;
-    }
-    if (op == "user_msg") {
-        // Phase 44: hive-agent's message_user tool -> User Inbox thread.
-        // One-way notification to the human; never fans in.
-        if (chat_) {
-            try {
-                chat_->post_user_inbox_message(agent_id,
-                                               frame.value("text", ""));
-            } catch (const std::exception& e) {
-                std::cerr << "[hub] user_msg failed: " << e.what() << "\n";
-            }
-        }
-        return;
-    }
-    if (op == "agent_log") {
-        std::cerr << "[hub] " << agent_id << ": " << frame.dump() << "\n";
         return;
     }
     // Unknown ops fall through silently (forward-compatible).
@@ -984,7 +1035,7 @@ void HubRouter::handle_msg_send_req(const std::string& worker,
         return;
     }
     // Same target resolution as the legacy agent_msg path: roster id OR
-    // display name; unresolvable -> redirected to the User Inbox.
+    // display name. An unknown teammate is a failed tool call.
     std::string target = frame.value("target", "");
     if (!agents_.get_agent(target)) {
         if (auto by_name = agents_.get_agent_by_name(target))
@@ -992,12 +1043,8 @@ void HubRouter::handle_msg_send_req(const std::string& worker,
     }
     try {
         if (!agents_.get_agent(target)) {
-            chat_->post_user_inbox_message(agent_id,
-                                           frame.value("text", ""));
-            resp["ok"] = true;
-            resp["redirected_to_user_inbox"] = true;
-            std::cerr << "[hub] msg_send target '" << target
-                      << "' unresolved -> user inbox\n";
+            resp["ok"] = false;
+            resp["error"] = "Unknown teammate. Reply directly in the current thread to address the user.";
         } else {
             std::string delivery_id;
             const std::string tid = chat_->post_agent_message(
@@ -1122,7 +1169,7 @@ void HubRouter::handle_share_create_req(const std::string& worker,
         fail("sender not homed on this worker"); return;
     }
     // Target resolution mirrors handle_msg_send_req: roster id OR
-    // display name. Files are NOT redirected to the user inbox — an
+    // display name. An
     // unresolvable target is an error (the user path is attachments).
     std::string target = frame.value("target", "");
     if (!agents_.get_agent(target)) {

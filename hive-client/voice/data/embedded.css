@@ -16,7 +16,7 @@
 .hv-voice-page button.hv-back {
   border: 1px solid transparent;
   border-radius: 999px;
-  padding: 7px 14px;
+  padding: 4px;
   background-color: alpha(currentColor, 0.06);
   font-weight: 600;
 }
@@ -26,17 +26,34 @@
 
 /* The agent identity and live state form one compact header group. */
 .hv-voice-page .hv-header {
-  padding: 10px 18px;
+  padding: 8px;
   border-radius: 18px;
   background-color: alpha(currentColor, 0.06);
 }
 .hv-voice-page label.hv-agent-name {
-  font-size: 1.4em;
+  font-size: 1.15em;
   font-weight: 700;
 }
 .hv-voice-page label.hv-status {
   padding: 0 6px;
   opacity: 0.76;
+}
+
+.hv-voice-page .hv-halo {
+  border-radius: 18px;
+  background-color: #05080e;
+}
+.hv-voice-page button.hv-steer {
+  border-radius: 22px;
+  min-height: 44px;
+  min-width: 46px;
+  padding: 0 3px;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: @accent_color;
+}
+.hv-voice-page button.hv-steer:hover {
+  background-color: alpha(@accent_color, 0.12);
 }
 
 /* Large, equal dimensions plus a matching radius make Talk a true circle. */
@@ -45,8 +62,8 @@
   border: 2px solid @accent_color;
   border-radius: 75px;
   background-color: alpha(@accent_color, 0.04);
-  min-width: 150px;
-  min-height: 150px;
+  min-width: 100px;
+  min-height: 100px;
   padding: 0;
   font-size: 1.3em;
   font-weight: 700;
@@ -69,10 +86,10 @@
   border: 2px solid @error_color;
   border-radius: 55px;
   background-color: transparent;
-  min-width: 110px;
-  min-height: 110px;
+  min-width: 42px;
+  min-height: 42px;
   padding: 0;
-  font-size: 1.4em;
+  font-size: 1.15em;
 }
 .hv-voice-page button.hv-cancel:hover {
   background-color: alpha(@error_color, 0.10);
@@ -80,7 +97,7 @@
 
 /* Bottom status card: shortcut first, live ChimpFlow health underneath. */
 .hv-voice-page .hv-status-card {
-  padding: 12px;
+  padding: 10px;
   border: 1px solid alpha(currentColor, 0.10);
   border-radius: 14px;
   background-color: alpha(currentColor, 0.07);

@@ -1,33 +1,37 @@
 # Web administrative console
 
-The hub serves a static ES-module application from `web/dist`. It is an
-**administrative console**, not a thread/chat client and not an agent host.
-For conversation interfaces use the single voice-enabled GTK desktop client
-(`hive-client`) or the Android app. Desktop voice is embedded in
-`hive-client`; there is no separate native voice client. No `HiveOffice`
-component exists in this source tree.
+The hub serves `web/dist`. Use this console for administration. For chat,
+Send, Steer and voice, use [desktop](client.md) or [Android](android.md).
+
+## Configure a CLI teammate
+
+On **Agents**, choose the worker and execution environment, then the
+engine. These are independent choices. Configure the engine model, effort
+and integrations in the roster editor. Check readiness after provisioning
+the account inside the actual runtime. A blank model uses the CLI default.
+See [profile settings](cli-agents.md#roster-and-context) and
+[migration](api.md#cli-profile-and-migration).
+
+**Secrets** controls vault grants. Sign in to the CLI on the worker. **Skills** installs
+curated starters fleet-wide. The agent profile selects the skill provider.
 
 ## Pages and capabilities
 
-Current navigation is **Agents, Tasks, Files, Skills, Secrets, Models,
+Current navigation is **Agents, Tasks, Files, Skills, Secrets,
 Workers, System, Keys, Settings**:
 
 - create/edit/migrate agents, inspect activity and execution state, and
   start/stop an agent's noVNC screen;
 - create/run/enable/delete routines and clean up routine history;
 - browse/download worker files and inspect shared workspaces;
-- manage the skill library, installation, deletion, and per-agent grants;
+- install or remove curated skill starters;
 - manage secret metadata, grants, and revocation without reading values back;
-- manage hub-owned providers/models, discovery, and the default model;
-- inspect/enroll/remove workers;
+- change CLI models and permissions and answer one-time approval prompts
+- inspect or remove workers and copy the hub-side enrollment command;
 - inspect system resource/history/agent status;
 - mint/revoke/reactivate/delete API keys; and
 - manage connectors, message-window configuration, theme/timezone, health,
   and hub settings.
-
-This UI has substantial write capability. The old description of a
-read-mostly threads/messages/roster client is obsolete; current web code
-has no chat composer or message thread page.
 
 ## Stack and authentication
 

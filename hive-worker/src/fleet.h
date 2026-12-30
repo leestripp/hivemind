@@ -10,9 +10,6 @@
 // (ready/delta/message/error) and are forwarded to the
 // server over the worker channel.
 //
-// Current hub tasks carry resolved provider/model configuration in their
-// llm block, including the provider API key. The worker relays that block
-// to hive-agent and redacts it from diagnostics; no worker-local registry
 // participates in dispatch.
 
 #include <nlohmann/json.hpp>
@@ -38,14 +35,9 @@ inline constexpr const char* kImageLatest = "localhost/hive-agent:latest";
 inline constexpr const char* kImageGpu = "localhost/hive-agent:gpu";
 
 struct AgentSpec {
+    nlohmann::json cli = nlohmann::json::object();
     std::string id;            // server roster id (container hive-<id>)
     std::string name;          // display/brain name (HIVEMIND_AGENT_NAME)
-    std::string model;         // remote model id
-    std::string api_host;
-    std::string chat_endpoint;
-    std::string provider;      // legacy spawn/env fallback; task llm wins
-    long    max_context = 0;
-    double  temperature = -1;
     std::string system_prompt; // written to the shared volume, passed by path
     nlohmann::json mcp_servers = nlohmann::json::array();
     std::string image;         // "" -> kImageLatest (verbatim override wins)
@@ -130,7 +122,8 @@ public:
     /// Throws std::runtime_error on infra failure (podman, missing key).
     void start();
     void stop();            // graceful: shutdown op, then kill
-    void send(const nlohmann::json& op);   // NDJSON line -> child stdin
+    void report_ready();
+    bool send(const nlohmann::json& op);   // NDJSON line -> child stdin
 
     const std::string& id() const { return spec_.id; }
     /// The spec this process was spawned with (for respawn dedup).
@@ -143,17 +136,10 @@ private:
     void reader_loop(int fd);
     void monitor_loop();
     void kill_child();
-    /// Record a flushed pending_ frame as delivered (task frames only).
-    void note_frame_delivered(const std::string& frame);
     /// Emit synthetic error "message" events for every delivered-but-
     /// unanswered task; clears the ledger. exit_status < 0 = signal.
     void fail_unanswered(const std::string& why, int exit_status);
-    /// Fail any task frames still sitting in pending_ (never delivered)
-    /// and clear the queue — called by stop(), where the frames would
-    /// otherwise die silently with this object.
-    void fail_pending_tasks(const std::string& why);
     std::string build_env_file();   // renders HIVEMIND_* env, returns path
-    std::string write_prompt_file(); // -> /workspace/.hivemind/prompts/<id>.txt
 
     AgentSpec spec_;
     EventFn on_event_;
@@ -161,12 +147,7 @@ private:
     mutable std::mutex m_;
     pid_t pid_ = -1;
     int stdin_fd_ = -1;
-    // Frames that arrived while the exec pipe was down (container boot)
-    // — flushed by spawn_exec once stdin_fd_ is live. Without this the
-    // first task after a cold spawn raced the exec and vanished silently
-    // (hit 2026-09-07: Forge's first Phase-43 task dropped mid-boot).
-    std::vector<std::string> pending_;
-    // Tasks delivered to the child (direct write or pending_ flush) but
+    nlohmann::json ready_;
     // not yet answered by a "message" event. If the exec dies with
     // entries here the hub-side turn would wedge (cancel unconfirmable,
     // queued messages stranded) until the watchdog grace — so

@@ -3,6 +3,7 @@
 // =============================================================================
 #include "hivemind/DbUtil.h"
 #include "hivemind/AgentStore.h"
+#include "hivemind/CliProfile.h"
 
 #include <array>
 #include <chrono>
@@ -39,31 +40,31 @@ RosterAgent row_to_agent(sqlite3_stmt* st) {
     a.id             = col(0);
     a.name           = col(1);
     a.role           = col(2);
-    a.model          = col(3);
-    a.workspace_mode = col(4);
+    a.workspace_mode = col(3);
     if (a.workspace_mode == "host") a.workspace_mode = "shared";  // legacy normalize
-    a.container_id   = col(5);
-    a.created_at     = col(6);
-    a.updated_at     = col(7);
-    a.avatar         = col(8);
-    a.worker         = col(9);
+    a.container_id   = col(4);
+    a.created_at     = col(5);
+    a.updated_at     = col(6);
+    a.avatar         = col(7);
+    a.worker         = col(8);
     if (a.worker.empty()) a.worker = "local";
-    a.mcp_servers    = col(10);
+    a.mcp_servers    = col(9);
     if (a.mcp_servers.empty()) a.mcp_servers = "[]";
-    a.type           = col(11);   // Phase 35
-    a.memory         = col(12);   // Phase 69
-    a.cpus           = sqlite3_column_double(st, 13);  // Phase 69
-    a.thinking_level = col(14);   // 2026-10-01: "" = inherit from model
-    a.host_agent     = sqlite3_column_int(st, 15) != 0;  // Phase 72
-    a.host_tcp_ports = hivemind::host_tcp_ports_from_db(col(16));
+    a.type           = col(10);   // Phase 35
+    a.memory         = col(11);   // Phase 69
+    a.cpus           = sqlite3_column_double(st, 12);  // Phase 69
+    a.host_agent     = sqlite3_column_int(st, 13) != 0;  // Phase 72
+    a.host_tcp_ports = hivemind::host_tcp_ports_from_db(col(14));
+    auto raw = nlohmann::json::parse(col(15));
+    if (!raw.empty()) a.cli = hivemind::cli::profile(raw);
     return a;
 }
 
 constexpr const char* kSelectCols =
-    "SELECT id, name, role, model, workspace_mode, container_id,"
+    "SELECT id, name, role, workspace_mode, container_id,"
     "       created_at, updated_at, avatar, worker,"
-    "       mcp_servers, type, memory, cpus, thinking_level, host_agent,"
-    "       host_tcp_ports FROM agents";
+    "       mcp_servers, type, memory, cpus, host_agent,"
+    "       host_tcp_ports, cli FROM agents";
 
 } // namespace
 
@@ -107,7 +108,6 @@ void AgentStore::ensure_schema() {
         "  id TEXT PRIMARY KEY,"
         "  name TEXT NOT NULL UNIQUE,"
         "  role TEXT NOT NULL DEFAULT '',"
-        "  model TEXT NOT NULL DEFAULT '',"
         "  workspace_mode TEXT NOT NULL DEFAULT 'shared',"
         "  container_id TEXT NOT NULL DEFAULT '',"
         "  created_at TEXT NOT NULL,"
@@ -142,11 +142,6 @@ void AgentStore::ensure_schema() {
     sqlite3_exec(db, "ALTER TABLE agents ADD COLUMN cpus"
                      " REAL NOT NULL DEFAULT 0",
                  nullptr, nullptr, nullptr);
-    // 2026-10-01: thinking-level override (none|low|high|max);
-    // "" = inherit from the model's own thinking_level.
-    sqlite3_exec(db, "ALTER TABLE agents ADD COLUMN thinking_level"
-                     " TEXT NOT NULL DEFAULT ''",
-                 nullptr, nullptr, nullptr);
     // Phase 72 (2026-10-12): host agent — bare-metal on the worker as
     // user hivex-<name> with sudo, no sandbox; default is a container agent.
     sqlite3_exec(db, "ALTER TABLE agents ADD COLUMN host_agent"
@@ -157,21 +152,22 @@ void AgentStore::ensure_schema() {
     sqlite3_exec(db, "ALTER TABLE agents ADD COLUMN host_tcp_ports"
                      " TEXT NOT NULL DEFAULT '[]'",
                  nullptr, nullptr, nullptr);
+    sqlite3_exec(db, "ALTER TABLE agents ADD COLUMN cli TEXT NOT NULL DEFAULT '{}'",
+                 nullptr, nullptr, nullptr);
     sqlite3_close(db);
 }
 
 RosterAgent AgentStore::create_agent(const std::string& name,
                                      const std::string& role,
-                                     const std::string& model,
                                      const std::string& workspace_mode,
                                      const std::string& avatar,
                                      const std::string& worker,
                                      const std::string& type,
                                      const std::string& memory,
                                      double cpus,
-                                     const std::string& thinking_level,
                                      bool host_agent,
-                                     hivemind::HostTcpPorts host_tcp_ports) {
+                                     hivemind::HostTcpPorts host_tcp_ports, nlohmann::json cli) {
+    cli = hivemind::cli::profile(cli);
     if (name.empty())
         throw std::invalid_argument("agent name must not be empty");
     if (get_agent_by_name(name))
@@ -181,7 +177,6 @@ RosterAgent AgentStore::create_agent(const std::string& name,
     a.id             = uuid_v4();
     a.name           = name;
     a.role           = role;
-    a.model          = model;
     a.workspace_mode = (workspace_mode.empty() || workspace_mode == "host")
                            ? "shared" : workspace_mode;
     a.avatar         = avatar;
@@ -189,7 +184,7 @@ RosterAgent AgentStore::create_agent(const std::string& name,
     a.type           = type;                                    // Phase 35
     a.memory         = memory;                                  // Phase 69
     a.cpus           = cpus > 0 ? cpus : 0;                     // Phase 69
-    a.thinking_level = thinking_level;                          // 2026-10-01
+    a.cli = std::move(cli);
     a.host_agent     = host_agent;                              // Phase 72
     a.host_tcp_ports = hivemind::normalize_host_tcp_ports(std::move(host_tcp_ports));
     a.created_at     = iso_now();
@@ -198,11 +193,11 @@ RosterAgent AgentStore::create_agent(const std::string& name,
     sqlite3* db = open_conn();
     sqlite3_stmt* st = nullptr;
     const char* sql =
-        "INSERT INTO agents (id, name, role, model, workspace_mode,"
+        "INSERT INTO agents (id, name, role, workspace_mode,"
         "                   container_id, created_at, updated_at,"
-        "                   avatar, worker, type, memory, cpus, thinking_level,"
-        "                   host_agent, host_tcp_ports)"
-        " VALUES (?,?,?,?,?,'',?,?,?,?,?,?,?,?,?,?)";
+        "                   avatar, worker, type, memory, cpus,"
+        "                   host_agent, host_tcp_ports, cli)"
+        " VALUES (?,?,?,?,'',?,?,?,?,?,?,?,?,?,?)";
     if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
         std::string msg = sqlite3_errmsg(db);
         sqlite3_close(db);
@@ -211,18 +206,17 @@ RosterAgent AgentStore::create_agent(const std::string& name,
     bind_text(st, 1, a.id);
     bind_text(st, 2, a.name);
     bind_text(st, 3, a.role);
-    bind_text(st, 4, a.model);
-    bind_text(st, 5, a.workspace_mode);
-    bind_text(st, 6, a.created_at);
-    bind_text(st, 7, a.updated_at);
-    bind_text(st, 8, a.avatar);
-    bind_text(st, 9, a.worker);
-    bind_text(st, 10, a.type);
-    bind_text(st, 11, a.memory);
-    sqlite3_bind_double(st, 12, a.cpus);
-    bind_text(st, 13, a.thinking_level);
-    sqlite3_bind_int(st, 14, a.host_agent ? 1 : 0);
-    bind_text(st, 15, hivemind::host_tcp_ports_dump(a.host_tcp_ports));
+    bind_text(st, 4, a.workspace_mode);
+    bind_text(st, 5, a.created_at);
+    bind_text(st, 6, a.updated_at);
+    bind_text(st, 7, a.avatar);
+    bind_text(st, 8, a.worker);
+    bind_text(st, 9, a.type);
+    bind_text(st, 10, a.memory);
+    sqlite3_bind_double(st, 11, a.cpus);
+    sqlite3_bind_int(st, 12, a.host_agent ? 1 : 0);
+    bind_text(st, 13, hivemind::host_tcp_ports_dump(a.host_tcp_ports));
+    bind_text(st, 14, a.cli.dump());
     bool ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     sqlite3_close(db);
@@ -274,7 +268,6 @@ std::vector<RosterAgent> AgentStore::list_agents() {
 RosterAgent AgentStore::update_agent(const std::string& id,
                                      const std::string& name,
                                      const std::string& role,
-                                     const std::string& model,
                                      const std::string& workspace_mode,
                                      const std::string& avatar,
                                      const std::string& worker,
@@ -282,9 +275,10 @@ RosterAgent AgentStore::update_agent(const std::string& id,
                                      const std::string& type,
                                      const std::string& memory,
                                      double cpus,
-                                     const std::string& thinking_level,
                                      int host_agent,
-                                     std::optional<hivemind::HostTcpPorts> host_tcp_ports) {
+                                     std::optional<hivemind::HostTcpPorts> host_tcp_ports,
+                                     std::optional<nlohmann::json> cli) {
+    if (cli) cli = hivemind::cli::profile(*cli);
     auto existing = get_agent(id);
     if (!existing)
         throw std::invalid_argument("agent not found: " + id);
@@ -297,7 +291,7 @@ RosterAgent AgentStore::update_agent(const std::string& id,
     sqlite3* db = open_conn();
     sqlite3_stmt* st = nullptr;
     const char* sql =
-        "UPDATE agents SET name=?, role=?, model=?, workspace_mode=?,"
+        "UPDATE agents SET name=?, role=?, workspace_mode=?,"
         " updated_at=?, avatar=?,"
         " worker = CASE WHEN ? = '' THEN worker ELSE ? END,"
         " mcp_servers = CASE WHEN ? = '' THEN mcp_servers ELSE ? END,"
@@ -307,13 +301,11 @@ RosterAgent AgentStore::update_agent(const std::string& id,
         // 0 = reset to the worker default.
         " memory = CASE WHEN ? = '' THEN memory WHEN ? = 'default' THEN '' ELSE ? END,"
         " cpus = CASE WHEN ? < 0 THEN cpus ELSE ? END,"
-        // 2026-10-01: same keep/default/set contract as type + memory.
-        " thinking_level = CASE WHEN ? = '' THEN thinking_level"
-        "   WHEN ? = 'default' THEN '' ELSE ? END,"
         // Phase 72: -1 = keep current, 0/1 = set.
         " host_agent = CASE WHEN ? < 0 THEN host_agent ELSE ? END,"
         // nullopt = keep; an explicit empty array revokes every grant.
-        " host_tcp_ports = CASE WHEN ? IS NULL THEN host_tcp_ports ELSE ? END"
+        " host_tcp_ports = CASE WHEN ? IS NULL THEN host_tcp_ports ELSE ? END,"
+        " cli = COALESCE(?,cli)"
         " WHERE id=?";
     if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
         std::string msg = sqlite3_errmsg(db);
@@ -322,36 +314,34 @@ RosterAgent AgentStore::update_agent(const std::string& id,
     }
     bind_text(st, 1, name);
     bind_text(st, 2, role);
-    bind_text(st, 3, model);
-    bind_text(st, 4, (workspace_mode.empty() || workspace_mode == "host")
+    bind_text(st, 3, (workspace_mode.empty() || workspace_mode == "host")
                          ? "shared" : workspace_mode);
-    bind_text(st, 5, now);
-    bind_text(st, 6, avatar);
+    bind_text(st, 4, now);
+    bind_text(st, 5, avatar);
+    bind_text(st, 6, worker);
     bind_text(st, 7, worker);
-    bind_text(st, 8, worker);
+    bind_text(st, 8, mcp_servers);
     bind_text(st, 9, mcp_servers);
-    bind_text(st, 10, mcp_servers);
+    bind_text(st, 10, type);
     bind_text(st, 11, type);
     bind_text(st, 12, type);
-    bind_text(st, 13, type);
+    bind_text(st, 13, memory);
     bind_text(st, 14, memory);
     bind_text(st, 15, memory);
-    bind_text(st, 16, memory);
+    sqlite3_bind_double(st, 16, cpus);
     sqlite3_bind_double(st, 17, cpus);
-    sqlite3_bind_double(st, 18, cpus);
-    bind_text(st, 19, thinking_level);
-    bind_text(st, 20, thinking_level);
-    bind_text(st, 21, thinking_level);
-    sqlite3_bind_int(st, 22, host_agent);
-    sqlite3_bind_int(st, 23, host_agent);
+    sqlite3_bind_int(st, 18, host_agent);
+    sqlite3_bind_int(st, 19, host_agent);
     const std::string rendered_ports = host_tcp_ports
         ? hivemind::host_tcp_ports_dump(
               hivemind::normalize_host_tcp_ports(*host_tcp_ports))
         : "";
-    if (host_tcp_ports) bind_text(st, 24, rendered_ports);
-    else                sqlite3_bind_null(st, 24);
-    bind_text(st, 25, rendered_ports);
-    bind_text(st, 26, id);
+    if (host_tcp_ports) bind_text(st, 20, rendered_ports);
+    else                sqlite3_bind_null(st, 20);
+    bind_text(st, 21, rendered_ports);
+    if (cli) bind_text(st, 22, cli->dump());
+    else sqlite3_bind_null(st, 22);
+    bind_text(st, 23, id);
     bool ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     sqlite3_close(db);

@@ -6,55 +6,21 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
+import java.security.MessageDigest
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import java.util.concurrent.Executors
 
-/**
- * Reads notifications from other apps aloud via TTS — SMS/MMS (from the
- * SMS app), missed calls (from the dialer), anything the user wants to
- * hear without looking. Android's Notification Access API; the user
- * grants it once in Settings → Special access → Notification access
- * ([ensureGranted] routes them there — it cannot be granted
- * programmatically).
- *
- * Deliberately conservative about WHAT speaks: ongoing notifications
- * (music, navigation), group summaries, our own app, empty texts, and
- * update-bursts to the same notification are all skipped. Speak on the
- * main thread ([TtsEngine.speakQueued]'s contract), in the default
- * voice — notifications are system announcements, not an agent.
- *
- * Catch-up (2026-10-01): on every connect the listener snapshots the
- * notifications still sitting in the shade (the unread ones) and
- * relays them to the hub WITHOUT speaking — the agent gets everything
- * the user hasn't seen yet, even notifications that arrived while the
- * app was dead. Dedupe is a persisted fingerprint set (package | key |
- * postTime | title | text), capped at [MAX_PUSHED]: the same instance
- * with the same content is never relayed twice across restarts, while
- * content updates (new text) and genuinely new notifications (new
- * key/time) always go through. The system's own re-post burst on
- * reconnect races the snapshot; both orders converge on exactly-one
- * push via the same set.
+/** Silent relay of other apps' notifications to the chosen HiveMind DM.
+ *  Never send notification text to TTS or logs. Only the HiveMind UI
+ *  owns voice replies and agent state announcements.
  */
 class NotifyListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "HiveNotify"
-        private const val MAX_SPEAK_CHARS = 200
-
-        /** Default receiver for phone notifications — the PA. */
-        private const val DEFAULT_AGENT = "Scout"
-        private const val DEBOUNCE_MS = 4_000L
-
-        /** After connect, live posts are not SPOKEN for this long —
-         *  the system re-posts every active notification on reconnect;
-         *  those are history, not news. They still relay to the hub. */
-        private const val SPEECH_GRACE_MS = 3_000L
-
         /** Persisted relay dedupe, service-local prefs file. */
         private const val PUSHED_FILE = "hive_notify"
         private const val KEY_PUSHED = "pushed"
@@ -78,9 +44,9 @@ class NotifyListenerService : NotificationListenerService() {
             if (granted(activity)) return true
             AlertDialog.Builder(activity)
                 .setTitle("Notification access")
-                .setMessage("To read your notifications aloud — SMS, missed " +
-                            "calls — HiveMind needs Notification access.\n\n" +
-                            "On the next screen, find HiveMind and switch it ON.")
+                .setMessage("Share notifications from other apps privately in your selected " +
+                            "agent’s DM, including notifications already on screen. " +
+                            "They will not be read aloud. Enable HiveMind on the next screen.")
                 .setPositiveButton("Open settings") { _, _ ->
                     activity.startActivity(
                         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -90,13 +56,6 @@ class NotifyListenerService : NotificationListenerService() {
             return false
         }
     }
-
-    private val ui = Handler(Looper.getMainLooper())
-    private var tts: TtsEngine? = null
-    private var lastKey = ""
-    private var lastAt = 0L
-    private var lastSpoken = ""
-    private var connectedAt = 0L
 
     /** Fingerprints of everything already relayed to the hub —
      *  survives restarts so reconnect catch-up never double-sends. */
@@ -109,37 +68,32 @@ class NotifyListenerService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
-        pushed.addAll(getSharedPreferences(PUSHED_FILE, Context.MODE_PRIVATE)
-            .getStringSet(KEY_PUSHED, emptySet()) ?: emptySet())
+        val prefs = getSharedPreferences(PUSHED_FILE, Context.MODE_PRIVATE)
+        val old = prefs.getStringSet(KEY_PUSHED, emptySet()) ?: emptySet()
+        // Migrate older plaintext fingerprints without replaying them.
+        for (entry in old) pushed.add(if ('|' in entry) digest(entry) else entry)
+        if (old != pushed) prefs.edit().putStringSet(KEY_PUSHED, HashSet(pushed)).apply()
     }
 
     override fun onListenerConnected() {
-        connectedAt = System.currentTimeMillis()
-        Log.d(TAG, "listener connected, ${pushed.size} fingerprints remembered")
-        Thread { catchUp() }.start()
-    }
-
-    /** Relay everything still in the shade — the unread backlog. No
-     *  speech: this is history, the user has (or could have) seen it.
-     *  Duplicates are stopped by the persisted fingerprint set. */
-    private fun catchUp() {
-        val actives = try { getActiveNotifications() } catch (e: Exception) {
-            Log.w(TAG, "catch-up snapshot failed: ${e.message}")
-            return
-        } ?: return
-        Log.d(TAG, "catch-up: ${actives.size} active notification(s)")
-        for (sbn in actives) relay(sbn, live = false)
+        pushExecutor.execute {
+            if (!Prefs.notifyRelay(this)) return@execute
+            val snapshot = try { activeNotifications } catch (_: Exception) { null }
+            snapshot?.forEach { relay(it) }
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        relay(sbn, live = true)
+        pushExecutor.execute { relay(sbn) }
     }
 
-    private fun fingerprint(sbn: StatusBarNotification, title: String, text: String): String =
-        sbn.packageName + "|" + sbn.key + "|" + sbn.postTime + "|" + title + "|" + text
+    private fun digest(value: String): String = android.util.Base64.encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()), android.util.Base64.NO_WRAP)
 
-    private fun relay(sbn: StatusBarNotification, live: Boolean) {
-        if (!Prefs.notifyAnnounce(this)) return
+    private fun relay(sbn: StatusBarNotification) {
+        if (!Prefs.notifyRelay(this)) return
+        val agentId = Prefs.notifyAgent(this)
+        if (agentId.isEmpty() || agentId == Prefs.OPT_OUT) return
         if (sbn.packageName == packageName) return
         val n = sbn.notification
         if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
@@ -153,79 +107,9 @@ class NotifyListenerService : NotificationListenerService() {
             ?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) return
 
-        // Persisted dedupe: same instance + same content is relayed
-        // exactly once, ever (across restarts too). Content updates and
-        // new notifications change the fingerprint and always relay.
-        val fp = fingerprint(sbn, title, text)
-        synchronized(pushed) {
-            if (fp in pushed) {
-                if (!live) Log.d(TAG, "catch-up skip (already pushed): $title")
-                return
-            }
-            // Claim the fingerprint ATOMICALLY — the system keeps
-            // multiple listener connections, so catch-up threads and
-            // live posts run concurrently; check-and-mark-in-one-block
-            // is what guarantees exactly-once. A failed hub push is
-            // dropped, never retried: dedupe correctness beats
-            // at-least-once delivery for notifications.
-            if (pushed.size >= MAX_PUSHED) pushed.remove(pushed.first())
-            pushed.add(fp)
-            getSharedPreferences(PUSHED_FILE, Context.MODE_PRIVATE).edit()
-                .putStringSet(KEY_PUSHED, HashSet(pushed))
-                .apply()
-        }
-
-        // Update-burst debounce (live only): one notification reposted
-        // with progress (downloads, timers) speaks at most once per
-        // DEBOUNCE_MS.
-        val now = System.currentTimeMillis()
-        if (live) synchronized(this) {
-            if (sbn.key == lastKey && now - lastAt < DEBOUNCE_MS) return
-            lastKey = sbn.key
-            lastAt = now
-        }
-
-        // Speech is for live news only — never during the post-connect
-        // grace window, never for catch-up snapshots.
-        if (live && now - connectedAt > SPEECH_GRACE_MS) {
-            val spoken = if (text.isEmpty()) title
-                           else if (title.isEmpty()) text
-                           else if (text == title) title
-                           else "$title. $text"
-            synchronized(this) {
-                if (spoken == lastSpoken) return   // identical repost
-                lastSpoken = spoken
-            }
-            Log.d(TAG, "notify announce: ${sbn.packageName} -> $spoken")
-            ui.post { engine().speakQueued(spoken.take(MAX_SPEAK_CHARS)) }
-        }
-
-        pushToHub(sbn.packageName, title, text)
-    }
-
-    /** Relay to the hub so the user's chosen agent sees the
-     *  notification in DM context (folded into the next wake).
-     *  Fire-and-forget worker thread; failures are logged and
-     *  dropped — the local announce already happened. */
-    private fun pushToHub(pkg: String, title: String, text: String) {
-        var agentId = Prefs.notifyAgent(this)
-        if (agentId == Prefs.OPT_OUT) return          // explicit opt-out
-        if (agentId.isEmpty()) {
-            // Never chosen: default to the PA (Scout). One blocking
-            // roster fetch on this worker thread, then cached in Prefs
-            // — the Settings picker shows the resolved selection.
-            agentId = try {
-                ApiClient(Prefs.hubUrl(this), Prefs.apiKey(this))
-                    .listAgents()
-                    .firstOrNull { it.name == DEFAULT_AGENT }?.id ?: ""
-            } catch (e: Exception) {
-                Log.w(TAG, "default agent lookup failed: ${e.message}")
-                ""
-            }
-            if (agentId.isEmpty()) return
-            Prefs.setNotifyAgent(this, agentId)
-            Log.d(TAG, "default notify agent -> $DEFAULT_AGENT")
-        }
+        val fp = digest(sbn.packageName + "|" + sbn.key + "|" + sbn.postTime + "|" + title + "|" + text)
+        if (fp in pushed) return
+        val pkg = sbn.packageName
         val label = try {
             val ai = packageManager.getApplicationInfo(pkg, 0)
             packageManager.getApplicationLabel(ai).toString()
@@ -233,22 +117,21 @@ class NotifyListenerService : NotificationListenerService() {
             pkg
         }
         val appLabel = if (label.length > 24) pkg else label
-        pushExecutor.execute {
-            try {
-                ApiClient(Prefs.hubUrl(this), Prefs.apiKey(this))
-                    .postNotification(agentId, appLabel, title, text)
-            } catch (e: Exception) {
-                Log.w(TAG, "hub push failed: ${e.message}")
-            }
+        try {
+            ApiClient(Prefs.hubUrl(this), Prefs.apiKey(this))
+                .postNotification(agentId, appLabel, title, text)
+        } catch (_: Exception) {
+            Log.w(TAG, "Notification relay failed")
+            return
         }
+        if (pushed.size >= MAX_PUSHED) pushed.remove(pushed.first())
+        pushed.add(fp)
+        getSharedPreferences(PUSHED_FILE, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_PUSHED, HashSet(pushed)).apply()
     }
 
-    private fun engine(): TtsEngine =
-        tts ?: TtsEngine(this, onQueueEmpty = { /* standalone */ }).also { tts = it }
-
     override fun onDestroy() {
-        pushExecutor.shutdown()
-        tts?.destroy()
+        pushExecutor.shutdownNow()
         super.onDestroy()
     }
 }

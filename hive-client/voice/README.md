@@ -5,10 +5,32 @@ ChimpFlow voice for the single native `hive-client` desktop app. The
 client; there is no separate voice executable, application ID, desktop
 launcher, roster, or debug shell.
 
-Tap **TALK**, speak, then tap **SEND**. The reply streams back
-sentence-by-sentence as speech while the sphere reacts to mic level and
-agent state. The complete STT transcript is posted as exactly one user
-message; sentence splitting is used only for outbound TTS narration.
+Tap **Talk**, speak, then **Send** to queue a message. The entire
+transcript is sent as one input. TTS narration splits replies into sentences.
+
+While a CLI turn accepts guidance, **Steer** pauses narration and starts
+a recording bound to that task. Submit the take with the main button.
+The hub records accepted guidance in the DM without scheduling another
+turn. An expired target cannot redirect the take to a newer turn. Check
+the conversation after a timeout. **Back** closes the voice page while
+the agent continues in the same DM. See [steering](../../docs/api.md#steering).
+
+## Voice animation
+
+Left-click an agent to open voice when ChimpFlow is available. Right-click
+opens the context menu. Moving the selection alone leaves voice closed.
+
+[VoiceHalo.h](../../hive-common/include/hivemind/VoiceHalo.h) holds the
+shared shaders, palette, level history and animation timing. The two
+clients upload the geometry once per GL context. Each frame draws the
+honeycomb field, woven ribbons and swarm in three passes. The inner
+ring mirrors recent level samples. The renderer retains no audio.
+
+The targets are 20 fps at rest, 30 during transcription or thinking and
+60 while listening or speaking. The GTK frame clock skips hidden pages.
+With EGL and GLES development packages, `test_voice_halo` exercises the
+Android shader variant on a headless surface. See
+[the pointer test](../tests/voice_back_ui_regression.py) for Xvfb checks.
 
 ## Build
 
@@ -26,7 +48,7 @@ cmake --build build --target hive-client -j$(nproc)
    module compiles a null backend and reports unavailable mic/speaker I/O.
 2. **ChimpFlow voice service** — local TTS+STT gateway at
    `http://127.0.0.1:8090` (audio.cpp Kokoro-82M + whisper.cpp behind an
-   OpenAI-compatible API; nothing leaves the machine).
+   OpenAI-compatible API by default. The transcript still goes to the hub).
    - URL: `CHIMPFLOW_URL` env var (default `http://127.0.0.1:8090`)
    - API key: `CHIMPFLOW_KEY` env var, or the existing
      `~/.config/hive-client-voice/chimpflow.key` file (mode 600)
@@ -51,17 +73,15 @@ from the main client. Voice inherits the main GNOME dark/light/high-contrast
 appearance. The page shows the scoped shortcut and live ChimpFlow health.
 
 Automatic voice narration is scoped STRICTLY to the selected agent's DM
-(`thread_id_`). VoiceView never polls or narrates the User Inbox: those
-completion summaries duplicate what the DM already spoke and remain unread
-for manual review. Inbox speech is available only through each message's
-explicit Play button. Optional agent-state announcements contain no message
+(`thread_id_`). Steer records guidance for the current live turn.
+The hub persists accepted guidance in that same conversation.
+Optional agent-state announcements contain no message
 bodies and are disabled by default.
 
 Readable agent chat bubbles also have a Play button. It uses an independent
 narration engine owned by `HiveWindow`, reads the exact stored message with
 the sender's configured voice, and interrupts previous bubble narration when
-another Play button is clicked. This works in ordinary threads and Inbox;
-it does not create another voice application or steal `VoiceView`'s sink.
+another Play button is clicked. It runs independently of `VoiceView`'s sink.
 
 **Super+Alt+Backspace** invokes the exact Talk button action through the XDG
 GlobalShortcuts portal. The session exists only while voice is open: Back,
@@ -72,12 +92,12 @@ owns this global shortcut.
 
 | file | role |
 |------|------|
-| `src/VoiceView.*` | the voice session — full VoiceActivity.kt port (poll ticks, cancel-confirm, inbox watch, interrupt-and-talk) |
+| `src/VoiceView.*` | the voice session — desktop voice controls (poll ticks, cancel-confirm, steer, interrupt-and-talk) |
 | `src/SttEngine.*` | mic capture + SEND-time transcription via ChimpFlow |
 | `src/TtsEngine.*` | ChimpFlow sentence queue, epoch stop model |
 | `src/ChimpFlowClient.*` | ChimpFlow gateway HTTP client (TTS WAV, STT multipart) |
 | `src/WavCodec.h` | WAV decode/encode + resample to the 16 kHz mono contract |
-| `src/SphereArea.*` | swarm + honeycomb shaders (GLSL 330, epoxy) |
+| `src/SphereArea.*` | GTK frame scheduling and GL context lifecycle (GLSL 330, epoxy) |
 | `src/Audio*.*` | PipeWire 16 kHz mono capture/playback + null fallback |
 | `src/ApiClient.*` | hub REST (`/api/agents`, threads, activity, cancel) |
 | `src/SpeechText.*` | TTS hygiene (clause split, fillers, CJK punctuation) |

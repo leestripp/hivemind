@@ -21,7 +21,11 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
     data class Agent(
         val id: String, val name: String, val role: String,
         val state: String, val busy: Boolean, val avatar: String,
-        val worker: String
+        val worker: String,
+        val engine: String = "",
+        val usage: JSONObject? = null,
+        val cli: JSONObject = JSONObject(),
+        val cliStatus: JSONObject = JSONObject(),
     )
 
     data class Worker(val name: String, val online: Boolean)
@@ -44,6 +48,7 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
          *  legitimately holds it live until the work completes — easily
          *  minutes), so "cancel accepted" != free. */
         val cancelling: Boolean = false,
+        val steerTask: String = "",
     )
 
     /** Byte-returning sibling of [request] for file downloads. */
@@ -113,9 +118,23 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
                     busy = a.optBoolean("busy", false),
                     avatar = a.optString("avatar", ""),
                     worker = a.optString("worker", ""),
+                    engine = a.optJSONObject("cli")?.optString("engine").orEmpty(),
+                    cli = a.optJSONObject("cli") ?: JSONObject(),
+                    cliStatus = a.optJSONObject("cli_status") ?: JSONObject(),
+                    usage = a.optJSONObject("cli_status")?.optJSONObject("usage"),
                 ))
             }
         }
+    }
+
+    fun saveProfile(agentId: String, profile: JSONObject) {
+        request("PATCH", "/api/agents/$agentId", JSONObject().put("cli", profile))
+    }
+
+    fun answerApproval(agentId: String, prompt: JSONObject, approved: Boolean) {
+        request("POST", "/api/agents/$agentId/approval", JSONObject()
+            .put("task", prompt.getString("task")).put("id", prompt.getString("id"))
+            .put("approved", approved))
     }
 
     /** GET /api/workers → enrolled workers with live online flag. */
@@ -151,6 +170,12 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         val body = JSONObject().put("body", text).put("source", source)
         return JSONObject(request("POST", "/api/threads/$threadId/messages", body))
             .getString("message_id")
+    }
+
+    fun steer(threadId: String, task: String, text: String, source: String = "user"): String {
+        require(task.isNotEmpty())
+        val body = JSONObject().put("task_id", task).put("body", text).put("source", source)
+        return JSONObject(request("POST", "/api/threads/$threadId/steer", body)).getString("message_id")
     }
 
     /** Phone notification → agent DM on the hub: silent system
@@ -251,6 +276,7 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
         var error = ""
         var partial = ""
         var cancelling = false
+        var steerTask = ""
         val turns = obj.optJSONArray("turns")
         if (turns != null) {
             for (i in 0 until turns.length()) {
@@ -259,13 +285,14 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
                 // still true — only a LIVE cancelling turn means "dying".
                 if (t.optBoolean("cancelling", false) &&
                         !t.optBoolean("done", false)) cancelling = true
+                if (t.optBoolean("can_steer")) steerTask = t.optString("task_id")
                 val e = t.optString("error", "")
                 if (e.isNotEmpty()) { error = e; break }
                 if (partial.isEmpty()) partial = t.optString("partial", "")
             }
         }
         return Activity(busy = obj.optBoolean("busy", false), error = error,
-                        partial = partial, cancelling = cancelling)
+                        partial = partial, cancelling = cancelling, steerTask = steerTask)
     }
 
     /** POST /api/threads/:id/cancel — best effort. */

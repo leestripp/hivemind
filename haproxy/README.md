@@ -1,8 +1,13 @@
 # HAProxy edge backup
 
-Sanitized backup of the live `leestrippai.com` edge proxy shape as of
-2026-11-18. The supported edge is HAProxy; **nginx is unsafe/deprecated and
-must not be restored**.
+This sanitized example records an edge layout from 2026-11-18. Check
+the active host configuration independently. `haproxy.cfg` sends the worker
+path `/api/workers/channel` to loopback port 8423 and other accepted HTTPS
+requests to 8421. It also has a separate authenticated SearXNG listener
+on 8443. For the [approved hostname split](../docs/aerynos-deployment.md#live-haproxy-routes),
+serve HiveMind on `leestrippai.com` and keep games and downloads on
+`monkeybytegames.com`. Preserve search on 8443. The historical sample
+omits the games routes and must never replace the live configuration.
 
 Files:
 
@@ -19,17 +24,8 @@ Secrets are intentionally absent:
 - The PEM under `/etc/haproxy/certs/` is **not** backed up here because it
   contains the private key.
 
-To refresh after an intentional live config change:
-
-```sh
-ssh root@leestrippai.com 'cat /etc/haproxy/haproxy.cfg' > haproxy/haproxy.cfg
-ssh root@leestrippai.com 'cat /etc/letsencrypt/renewal/leestrippai.com.conf' > haproxy/leestrippai.com.conf
-ssh root@leestrippai.com 'cat /etc/letsencrypt/renewal-hooks/deploy/50-haproxy-leestrippai' > haproxy/50-haproxy-leestrippai
-# Restore the placeholders shown above; never commit live hashes or PEMs.
-```
-
-Validate the live config on the host with:
-
-```sh
-ssh root@leestrippai.com 'haproxy -c -f /etc/haproxy/haproxy.cfg && systemctl reload haproxy'
-```
+For a refresh, sanitize a separate copy before bringing it into this tree.
+Keep live hashes, account IDs, keys and PEM files outside version control.
+Validate the merged configuration with `haproxy -c -f <config-file>` on
+the target system before any planned reload. The placeholder files alone
+are insufficient to run a TLS listener.

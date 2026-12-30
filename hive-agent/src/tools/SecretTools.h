@@ -30,6 +30,11 @@ namespace hive {
 
 using nlohmann::json;
 
+/// At CLI startup, take grants out of the inherited environment before
+/// starting any tools, shells or app servers. Call once before threads start.
+void isolate_cli_grants();
+const char* granted_value(const char* key);
+
 /// True iff `name` matches the hub's env-rendered secret-name
 /// convention: [A-Z0-9_], ≤64 chars, not starting with a digit.
 bool secret_env_name_valid(const std::string& name);
@@ -46,9 +51,8 @@ public:
     [[nodiscard]] std::string get_description() const override {
         return "List the secrets the hive broker has granted to you "
                "(names, kind, and login metadata only — values are never "
-               "shown here). Use secrets_get to read a value, or "
-               "browser_fill_secret to type one into a web form without "
-               "seeing it.";
+               "shown here). Use browser_fill_secret when available to "
+               "fill a web form without seeing the value.";
     }
     [[nodiscard]] json get_definition() const override;
     json execute(const json& args, HostToolContext& ctx) override;

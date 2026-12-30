@@ -146,7 +146,8 @@ public:
     static SubprocessResult execute_combined(const std::string& command,
                                               const std::string& cwd,
                                               int timeout_ms,
-                                              OutputChunkFn output_chunk_cb);
+                                              OutputChunkFn output_chunk_cb,
+                                              std::string extra_env = {});
     
     /**
      * Parse a shell command string into argument vector

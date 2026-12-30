@@ -2,6 +2,7 @@
 
 #include "core/utils.h" // base64_encode
 #include "tools/WebFetch.h"
+#include "tools/SecretTools.h"
 
 #include <cstdlib>
 
@@ -28,7 +29,7 @@ std::string url_encode(const std::string& s) {
 }
 
 const char* env_or_null(const char* name) {
-    const char* v = std::getenv(name);
+    const char* v = hive::granted_value(name);
     return (v != nullptr && *v != '\0') ? v : nullptr;
 }
 

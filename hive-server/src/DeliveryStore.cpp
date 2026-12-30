@@ -63,7 +63,7 @@ void step_done(sqlite3* db, sqlite3_stmt* st, const char* what) {
 constexpr const char* kCols =
     "id, kind, thread_id, target_agent_id, sender_agent_id, sender_label,"
     " source, body, generation, state, task_id, source_message_id, error,"
-    " created_at, dispatched_at, completed_at";
+    " created_at, dispatched_at, completed_at, stage, error_code";
 
 hivemind::Delivery row_to_delivery(sqlite3_stmt* st) {
     hivemind::Delivery d;
@@ -83,6 +83,8 @@ hivemind::Delivery row_to_delivery(sqlite3_stmt* st) {
     d.created_at        = col_text(st, 13);
     d.dispatched_at     = col_text(st, 14);
     d.completed_at      = col_text(st, 15);
+    d.stage = col_text(st, 16);
+    d.error_code = col_text(st, 17);
     return d;
 }
 
@@ -125,6 +127,11 @@ void DeliveryStore::init_schema() {
         "  dispatched_at TEXT NOT NULL DEFAULT '',"
         "  completed_at TEXT NOT NULL DEFAULT ''"
         ")", "create deliveries");
+    for (const auto* col : {"stage","error_code"}) {
+        if (sqlite3_table_column_metadata(db.db,nullptr,"deliveries",col,nullptr,nullptr,nullptr,nullptr,nullptr) != SQLITE_OK)
+            exec_sql(db.db, ("ALTER TABLE deliveries ADD COLUMN " + std::string(col) +
+                " TEXT NOT NULL DEFAULT ''").c_str(), "add CLI delivery status");
+    }
     // 2026-10-04: message-header source column (same guard pattern as
     // ThreadStore's attachments_json migration). Old rows default to
     // 'unknown'.
@@ -190,7 +197,7 @@ std::string DeliveryStore::enqueue(Delivery d) {
     DbGuard db{open_db(db_path_)};
     StmtGuard st;
     const std::string sql = "INSERT INTO deliveries (" +
-        std::string(kCols) + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+        std::string(kCols) + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
     prepare(db.db, st, sql.c_str(), "enqueue");
     bind_text(st, 1, d.id);
     bind_text(st, 2, d.kind);
@@ -208,6 +215,8 @@ std::string DeliveryStore::enqueue(Delivery d) {
     bind_text(st, 14, d.created_at);
     bind_text(st, 15, d.dispatched_at);
     bind_text(st, 16, d.completed_at);
+    bind_text(st, 17, d.stage);
+    bind_text(st, 18, d.error_code);
     step_done(db.db, st, "enqueue");
     return d.id;
 }
@@ -252,18 +261,58 @@ bool DeliveryStore::has_live_wake(const std::string& target_agent_id,
     return sqlite3_column_int(st, 0) > 0;
 }
 
-void DeliveryStore::mark_dispatched(const std::string& id,
-                                    const std::string& task_id) {
+// Group ownership is committed before a byte can reach the worker.
+void DeliveryStore::claim_cli(const std::vector<std::string>& ids, const std::string& task) {
+    DbGuard db{open_db(db_path_)};
+    exec_sql(db.db, "BEGIN IMMEDIATE", "begin CLI dispatch");
+    StmtGuard st;
+    prepare(db.db, st, "UPDATE deliveries SET state='dispatched',task_id=?,"
+        "dispatched_at=?,stage='sent' WHERE id=? AND state='queued'", "claim CLI task");
+    for (const auto& id : ids) {
+        sqlite3_reset(st);
+        bind_text(st, 1, task);
+        bind_text(st, 2, iso_now());
+        bind_text(st, 3, id);
+        step_done(db.db, st, "claim CLI task");
+        if (sqlite3_changes(db.db) != 1)
+            throw std::runtime_error("delivery no longer queued");
+    }
+    exec_sql(db.db, "COMMIT", "commit CLI dispatch");
+}
+
+void DeliveryStore::release_cli(const std::string& task) {
     DbGuard db{open_db(db_path_)};
     StmtGuard st;
-    prepare(db.db, st,
-        "UPDATE deliveries SET state='dispatched', task_id=?,"
-        " dispatched_at=? WHERE id=? AND state='queued'",
-        "mark_dispatched");
-    bind_text(st, 1, task_id);
-    bind_text(st, 2, iso_now());
-    bind_text(st, 3, id);
-    step_done(db.db, st, "mark_dispatched");
+    prepare(db.db, st, "UPDATE deliveries SET state='queued',task_id='',dispatched_at='',stage=''"
+        " WHERE task_id=? AND state='dispatched' AND stage='sent'", "release CLI task");
+    bind_text(st, 1, task);
+    step_done(db.db, st, "release CLI task");
+}
+
+void DeliveryStore::acknowledge(const std::string& task, const std::string& stage,
+                                const std::string& code) {
+    if (stage != "received" && stage != "started" && stage != "completed") return;
+    DbGuard db{open_db(db_path_)};
+    StmtGuard st;
+    prepare(db.db, st, "UPDATE deliveries SET stage=?,error_code=? WHERE task_id=?"
+        " AND state='dispatched' AND (stage='sent' OR (stage='received' AND ?!='received') OR ?='completed')",
+        "CLI acknowledgement");
+    bind_text(st, 1, stage);
+    bind_text(st, 2, code);
+    bind_text(st, 3, task);
+    bind_text(st, 4, stage);
+    bind_text(st, 5, stage);
+    step_done(db.db, st, "CLI acknowledgement");
+}
+
+std::vector<Delivery> DeliveryStore::pending_cli() {
+    DbGuard db{open_db(db_path_)};
+    StmtGuard st;
+    prepare(db.db, st, ("SELECT "+std::string(kCols)+" FROM deliveries"
+        " WHERE state='dispatched' AND task_id LIKE 'cli-%' ORDER BY rowid").c_str(), "pending CLI");
+    std::vector<Delivery> rows;
+    while (sqlite3_step(st)==SQLITE_ROW) rows.push_back(row_to_delivery(st));
+    return rows;
 }
 
 std::optional<Delivery>
@@ -322,7 +371,7 @@ void DeliveryStore::mark_done(const std::string& id) {
     prepare(db.db, st,
         // 2026-10-22 (improvements sweep): also accept 'expired' — the
         // watchdog's expire_queued can flip a row between try_dispatch's
-        // read and mark_dispatched, after which the turn still ran to
+        // read and claim_cli, after which the turn still ran to
         // completion; it must close as done, not display 'expired'.
         "UPDATE deliveries SET state='done', completed_at=?"
         " WHERE id=? AND (state='dispatched' OR state='expired')",
@@ -371,13 +420,16 @@ int DeliveryStore::expire_queued(int ttl_s) {
     return sqlite3_changes(db.db);
 }
 
-int DeliveryStore::requeue_orphans() {
+int DeliveryStore::retire_untracked_dispatches() {
     DbGuard db{open_db(db_path_)};
     StmtGuard st;
     prepare(db.db, st,
-        "UPDATE deliveries SET state='queued', task_id='',"
-        " dispatched_at='' WHERE state='dispatched'", "requeue_orphans");
-    step_done(db.db, st, "requeue_orphans");
+        "UPDATE deliveries SET state='error',error_code='outcome_unknown',"
+        " error='No durable receipt. Inspect the workspace before retrying.',"
+        " completed_at=? WHERE state='dispatched' AND task_id NOT LIKE 'cli-%'",
+        "retire untracked dispatches");
+    bind_text(st, 1, iso_now());
+    step_done(db.db, st, "retire untracked dispatches");
     return sqlite3_changes(db.db);
 }
 

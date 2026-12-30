@@ -81,58 +81,59 @@ nlohmann::json ApiClient::request(const std::string& method, const std::string& 
 
 nlohmann::json ApiClient::list_agents() { return request("GET", "/api/agents"); }
 
+void ApiClient::answer_approval(const std::string& agent, const nlohmann::json& prompt, bool approved) {
+    nlohmann::json body{{"task",prompt.at("task")},{"id",prompt.at("id")},{"approved",approved}};
+    request("POST","/api/agents/"+agent+"/approval",&body);
+}
+
 nlohmann::json ApiClient::create_agent(const std::string& name,
                                        const std::string& role,
-                                       const std::string& model,
                                        const std::string& workspace_mode,
                                        const std::string& avatar,
                                        const std::string& worker,
                                        const std::string& type,
                                        const std::string& memory,
                                        double cpus,
-                                       const std::string& thinking_level,
                                        int host_agent,
-                                       std::optional<hivemind::HostTcpPorts> host_tcp_ports) {
-    nlohmann::json body{{"name", name}, {"role", role}, {"model", model},
+                                       std::optional<hivemind::HostTcpPorts> host_tcp_ports,
+                                       nlohmann::json cli) {
+    nlohmann::json body{{"name", name}, {"role", role},
                         {"workspace_mode", workspace_mode},
                         {"avatar", avatar}};
     // Phase 72: host agent (bare-metal sudo); omit when unchanged.
     if (host_agent >= 0) body["host_agent"] = host_agent == 1;
+    if(!cli.is_null()) body["cli"]=std::move(cli);
     if (host_tcp_ports) body["host_tcp_ports"] =
         hivemind::host_tcp_ports_json(*host_tcp_ports);
     if (!worker.empty()) body["worker"] = worker;   // v2: must be an enrolled worker (hub 400s otherwise)
     if (!type.empty())   body["type"]   = type;     // Phase 35
     if (!memory.empty()) body["memory"] = memory;   // Phase 69
     if (cpus >= 0)       body["cpus"]   = cpus;     // Phase 69
-    if (!thinking_level.empty()) body["thinking_level"] = thinking_level;  // 2026-10-01
     return request("POST", "/api/agents", &body);
 }
 
 nlohmann::json ApiClient::update_agent(const std::string& id,
                                        const std::string& name,
                                        const std::string& role,
-                                       const std::string& model,
                                        const std::string& workspace_mode,
                                        const std::string& avatar,
                                        const std::string& worker,
                                        const std::string& type,
                                        const std::string& memory,
                                        double cpus,
-                                       const std::string& thinking_level,
                                        int host_agent,
-                                       std::optional<hivemind::HostTcpPorts> host_tcp_ports) {
-    nlohmann::json body{{"name", name}, {"role", role}, {"model", model},
+                                       std::optional<hivemind::HostTcpPorts> host_tcp_ports,
+                                       nlohmann::json cli) {
+    nlohmann::json body{{"name", name}, {"role", role},
                         {"workspace_mode", workspace_mode},
                         {"avatar", avatar},
                         {"worker", worker}};   // server: "" = keep current
     if (!type.empty()) body["type"] = type;    // Phase 35: "" keep, "default" clears
     if (!memory.empty()) body["memory"] = memory;  // Phase 69: "" keep, "default" clears
     if (cpus >= 0) body["cpus"] = cpus;        // Phase 69: -1 keep, 0 reset
-    // 2026-10-01: the dialog always sends the effective selection —
-    // "" (inherit), "default" (clear), or a level.
-    body["thinking_level"] = thinking_level;
     // Phase 72: -1 = omit (keep); 0/1 = set.
     if (host_agent >= 0) body["host_agent"] = host_agent == 1;
+    if(!cli.is_null()) body["cli"]=std::move(cli);
     if (host_tcp_ports) body["host_tcp_ports"] =
         hivemind::host_tcp_ports_json(*host_tcp_ports);
     return request("PATCH", "/api/agents/" + id, &body);
@@ -301,11 +302,13 @@ nlohmann::json ApiClient::list_messages_before(
 
 nlohmann::json ApiClient::post_message(const std::string& thread_id,
                                        const std::string& body_text,
-                                       const nlohmann::json& attachments) {
+                                       const nlohmann::json& attachments,
+                                       const std::string& steer_task) {
     nlohmann::json body{{"body", body_text}};
+    if (!steer_task.empty()) body["task_id"] = steer_task;
     if (!attachments.empty()) body["attachments"] = attachments;
     auto response = request("POST", "/api/threads/" + thread_id +
-                                  "/messages", &body);
+                                  (steer_task.empty() ? "/messages" : "/steer"), &body);
     hivemind::validated_message_id(response);
     return response;
 }
@@ -371,7 +374,6 @@ nlohmann::json ApiClient::activity(const std::string& thread_id) {
 
 // ── misc ────────────────────────────────────────────────────────────────────
 
-nlohmann::json ApiClient::models() { return request("GET", "/api/models"); }
 
 
 

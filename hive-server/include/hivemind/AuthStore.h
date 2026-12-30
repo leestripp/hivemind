@@ -44,6 +44,8 @@ public:
     /// the raw key is written to stdout (server startup); it is never
     /// recoverable afterwards. Returns true when a new master was created.
     bool ensure_master_key(bool print);
+    /// Offline provisioning only. Never changes a populated store.
+    bool import_master_key(const std::string& raw);
 
     /// Validate a raw key. Returns its scope list, or nullopt when unknown
     /// or revoked.
@@ -68,6 +70,8 @@ public:
 
 private:
     std::filesystem::path db_path_;
+    bool insert_key(const std::string& name, const std::string& scopes,
+                    const std::string& raw, bool bootstrap);
     void ensure_schema();
     sqlite3* open_conn();
 };

@@ -6,7 +6,7 @@
 //
 // The hub stays dumb: this service only drives worker-channel frames and
 // flips the roster `worker`/`host_agent` fields at the verification gate.
-// All state moves as ONE tar.zst per job, relayed source → hub → target in
+// Portable notes move as a typed JSON envelope, relayed source → hub → target in
 // chunks (the hub never persists blob bytes — metadata only, same posture
 // as Phase 66 file sharing).
 //
@@ -27,7 +27,7 @@
 //   source → hub   {"op":"agent_cleanup_done","job_id"}
 //   hub → either   {"op":"agent_migrate_abort","job_id"}  (cancel; staging only)
 //   hub → target   {"op":"agent_migrate_teardown","job_id","agent_id","name"}
-//                  (rollback: remove any half-imported placement; no ack)
+//                  (rollback stops the target and clears staging only)
 //
 // Every op is idempotent per job_id (worker staging dir keyed by job), so
 // the sweep thread can safely re-drive a state after a hub restart.

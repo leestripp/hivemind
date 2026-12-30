@@ -1,9 +1,22 @@
 # Shared agent second brain
 
-Every agent attached to one worker can use the built-in **`brain`** tool to
-share durable knowledge with the other agents on that worker. This is separate
-from private `remember` session memory, private conversation history, and hub
-threads.
+The `brain` tool shares Markdown notes among teammates on the same worker.
+Its `inbox/` directory holds newly captured notes only. Chat replies and
+attachments always return to their originating thread.
+
+| Kind of memory | Owner | How to choose |
+|---|---|---|
+| Native conversation and compaction | CLI session per teammate and engine | Inherent to the chosen engine |
+| Personal notes | HiveMind `.hive-agent/<Name>/memory/` or supported native engine | `cli.features.personal_memory` |
+| Shared knowledge | Worker workspace `second-brain/` | `cli.features.brain` |
+| Visible messages | Hub thread | Stored independently of CLI memory |
+
+The two profile switches are independent. `auto` currently means `hive`.
+Use `off` to remove the respective HiveMind tools. Only Codex and Icarus
+accept `native` for personal memory. The shared brain has no native mode.
+Disabling a tool leaves data on disk. Per-agent notes in the shared drive
+are logically scoped and can still be read by processes with filesystem
+access. Keep credentials in the vault or runtime login. See [CLI setup](cli-agents.md).
 
 ## Storage
 

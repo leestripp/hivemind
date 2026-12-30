@@ -6,7 +6,6 @@
 #include "hivemind/ChatService.h"
 #include "hivemind/DeliveryStore.h"
 #include "hivemind/HubRouter.h"
-#include "hivemind/LlmStore.h"
 #include "hivemind/WorkerChannel.h"
 #include "hivemind/WorkerStore.h"
 #include "hivemind/RoutineStore.h"
@@ -55,18 +54,6 @@ int main() {
     ThreadStore threads{tmp / "threads.db"};
     RoutineStore routines{tmp / "routines.db"};
     WorkerStore wstore{tmp / "workers.db"};
-    LlmStore llm{tmp / "llm.db"};
-    ProviderInfo provider;
-    provider.name = "test-provider";
-    provider.host = "http://127.0.0.1";
-    llm.upsert_provider(provider);
-    LlmModelInfo model;
-    model.name = "test-model";
-    model.provider = provider.name;
-    llm.upsert_model(model);
-    model.name = "changed-model";
-    llm.upsert_model(model);
-    llm.set_default_model("test-model");
     WorkerChannel wchannel{wstore, 0, "127.0.0.1"};   // never start()ed
     hivemind::SecretStore secrets{tmp / "secrets.db",
                                   tmp / "secrets.key"};
@@ -79,7 +66,7 @@ int main() {
     cfg.port = 0;                       // ephemeral
     OmniNet::HTTP::Server server{cfg};
     register_roster_routes(server, agents, threads, hub, chat, routines, wstore,
-                           nullptr, &llm);
+                           nullptr);
     server.startAsync();
     // wait for bind (port() is the CONFIGURED port; boundPort() is actual)
     for (int i = 0; i < 50 && server.boundPort() == 0; ++i)
@@ -99,8 +86,6 @@ int main() {
                 {{"name", "Zed"}, {"role", "coder"}, {"worker", "local"}});
     assert(r.statusCode() == 400);
 
-    // An explicit model must resolve in the hub registry. Empty still
-    // means "inherit the server default" and is the normal create path.
     r = request("POST", port, "/api/agents",
                 {{"name", "UnknownModel"}, {"role", "coder"},
                  {"worker", "testrig"}, {"model", "not-registered"}});
@@ -117,12 +102,6 @@ int main() {
     r = request("PATCH", port, "/api/agents/" + a1,
                 {{"model", "still-not-registered"}});
     assert(r.statusCode() == 400);
-    assert(jget(port, "/api/agents/" + a1)["model"] == "");
-    r = request("PATCH", port, "/api/agents/" + a1,
-                {{"model", "test-model"}});
-    assert(r.statusCode() == 200);
-    r = request("PATCH", port, "/api/agents/" + a1, {{"model", ""}});
-    assert(r.statusCode() == 200);
     r = request("PATCH", port, "/api/agents/" + a1, {{"role", "builder"}});
     assert(r.statusCode() == 200);
     assert(jget(port, "/api/agents/" + a1)["avatar"] == "engineering-female");
@@ -195,36 +174,26 @@ int main() {
     assert(r.statusCode() == 200);
     assert(jget(port, "/api/agents/" + a3)["type"] == "");
 
-    // 2026-10-01: thinking_level keep/default/set at the ROUTE level.
-    // Live-deploy bug: normalize collapsed "default"->"" so clearing
-    // never reached AgentStore (store-only test missed it).
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "");
-    r = request("PATCH", port, "/api/agents/" + a3,
-                {{"thinking_level", "max"}});
-    assert(r.statusCode() == 200);
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "max");
-    // "" keeps
-    r = request("PATCH", port, "/api/agents/" + a3,
-                {{"thinking_level", ""}});
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "max");
-    // "default" CLEARS (the deployed bug returned max here)
-    r = request("PATCH", port, "/api/agents/" + a3,
-                {{"thinking_level", "default"}});
-    assert(r.statusCode() == 200);
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "");
-    // invalid -> 400, field untouched
-    r = request("PATCH", port, "/api/agents/" + a3,
-                {{"thinking_level", "banana"}});
-    assert(r.statusCode() == 400);
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "");
-    // case-insensitive set
-    r = request("PATCH", port, "/api/agents/" + a3,
-                {{"thinking_level", "LOW"}});
-    assert(jget(port, "/api/agents/" + a3)["thinking_level"] == "low");
+    for (const auto& profile : std::vector<json>{
+             {{"engine","codex"},{"approval","on-request"},{"sandbox","danger-full-access"}},
+             {{"engine","kimi"},{"approval","manual"}},
+             {{"engine","icarus"},{"approval","auto"},{"model","local"},{"effort","high"}}}) {
+        r = request("PATCH", port, "/api/agents/" + a3, {{"cli",profile}});
+        assert(r.statusCode() == 200);
+        auto agent = jget(port, "/api/agents/" + a3);
+        assert(!agent.contains("model") && !agent.contains("thinking_level"));
+        for (auto& [k,v] : profile.items()) assert(agent["cli"][k] == v);
+    }
+    for (auto invalid : std::vector<json>{{{"engine","legacy"}}, {{"engine","kimi"},{"sandbox","read-only"}},
+                                         {{"engine","codex"},{"approval","auto"}}}) {
+        r = request("PATCH", port, "/api/agents/" + a3, {{"cli",invalid}});
+        assert(r.statusCode() == 400);
+        assert(jget(port, "/api/agents/" + a3)["cli"]["engine"] == "icarus");
+    }
 
     // 2026-10-01: routine threads NEVER badge — the scheduler posts the
     // fire prompt as sender_kind 'user', so the user-posted gate alone
-    // would badge every routine. Results for the user land in the inbox.
+    // would badge every routine.
     {
         auto rt = threads.create_thread("routine: nightly", "routine",
                                         {"some-agent"});
@@ -328,41 +297,16 @@ int main() {
     r = request("GET", port, "/api/threads/" + gid + "/messages");
     assert(r.statusCode() == 404);
 
-    // ── Phase 44: User Inbox — singleton, non-deletable, loop-safe ───────
-    threads.ensure_user_thread();
-    auto inbox = jget(port, "/api/threads/user");
-    assert(inbox["kind"] == "user");
-    assert(inbox["agent_ids"].empty());      // zero participants: no fan-in
-    // idempotent
-    threads.ensure_user_thread();
-    auto all = jget(port, "/api/threads");
-    int inbox_count = 0;
-    for (const auto& t : all["threads"])
-        if (t.value("kind", "") == "user") ++inbox_count;
-    assert(inbox_count == 1);
-    // protected from deletion (route 400 + store refuses)
-    r = request("DELETE", port, "/api/threads/user");
-    assert(r.statusCode() == 400);
-    assert(jget(port, "/api/threads/user")["id"] == "user");
-
-    // user_msg op (message_user tool relay) posts as the sender agent
+    // No singleton on fresh boot or fallback routing from old workers.
     hub.set_chat_service(&chat);
-    hub.on_worker_frame("testrig", {{"op", "user_msg"}, {"agent", a1},
-                                    {"text", "status for the human"}});
-    auto im = jget(port, "/api/threads/user/messages");
-    assert(im["messages"].size() == 1);
-    assert(im["messages"][0].value("sender_kind", "") == "agent");
-    assert(im["messages"][0].value("sender_id", "") == a1);
-
-    // agent_msg with an unresolvable target ("user") redirects to the inbox
-    // instead of failing — the loop vector from the 2026-09-09 incident.
+    hub.on_worker_frame("testrig", {{"op", "user_msg"}, {"agent", a1},{"text", "old client"}});
     hub.on_worker_frame("testrig", {{"op", "agent_msg"}, {"agent", a1},
-                                    {"target", "user"}, {"text", "ping lee"}});
-    im = jget(port, "/api/threads/user/messages");
-    assert(im["messages"].size() == 2);
-    // no system/dispatch noise in the inbox: both messages are agent posts
-    for (const auto& m : im["messages"])
-        assert(m.value("sender_kind", "") == "agent");
+                                    {"target", "user"}, {"text", "not a teammate"}});
+    hub.on_worker_frame("testrig", {{"op","msg_send_req"},{"agent",a1},{"id","unknown"},
+                                    {"target","missing"},{"text","do not redirect"}});
+    assert(request("GET",port,"/api/threads/user").statusCode()==404);
+    assert(request("GET",port,"/api/threads/user/messages").statusCode()==404);
+    assert(!threads.get_thread("user"));
 
     // ── Phase 72: host agents use capability checks, not acknowledgments ──
     r = request("POST", port, "/api/agents",
@@ -389,11 +333,10 @@ int main() {
     assert(jget(port, "/api/agents/" + a4)["host_agent"] == true);
 
     r = request("PATCH", port, "/api/agents/" + a2,
-                {{"host_agent", true}, {"model", "changed-model"}});
+                {{"host_agent", true}});
     assert(r.statusCode() == 200);
     auto updated = jget(port, "/api/agents/" + a2);
     assert(updated["host_agent"] == true);
-    assert(updated["model"] == "changed-model");
     assert(!updated.contains("require_approval"));
 
     r = request("PATCH", port, "/api/agents/" + a2, {{"worker", "plainrig"}});
@@ -435,8 +378,6 @@ int main() {
     assert(notice_body == "[phone · sms] " + std::string(499, 'a'));
 
     // ── Agent deletion: remove EVERY message the agent authored ────────
-    // The User Inbox has no participants, so participant-based thread
-    // cleanup alone leaves deleted-agent UUIDs visible there forever.
     const auto cleanup_group = threads.create_thread(
         "deletion cleanup", "group", {a1, a2});
     threads.add_message(cleanup_group.id, "agent", a1, "delete this");
@@ -446,10 +387,7 @@ int main() {
     r = request("DELETE", port, "/api/agents/" + a1);
     assert(r.statusCode() == 200);
     const auto deletion = json::parse(r.bodyAsString());
-    assert(deletion["messages_deleted"] == 3);   // two inbox + one group
-
-    im = jget(port, "/api/threads/user/messages");
-    assert(im["messages"].empty());
+    assert(deletion["messages_deleted"] == 1);   // group message
     const auto remaining =
         jget(port, "/api/threads/" + cleanup_group.id + "/messages");
     bool kept_other_agent = false, kept_user = false, saw_removal_note = false;

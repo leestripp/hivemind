@@ -57,9 +57,9 @@ int main() {
 
     AgentStore agents{tmp / "agents.db"};
     hivemind::SecretStore secrets{tmp / "secrets.db", tmp / "secrets.key"};
-    const auto agent = agents.create_agent("Grantee", "assistant", "");
+    const auto agent = agents.create_agent("Grantee", "assistant");
     const std::string aid = agent.id;
-    const auto other = agents.create_agent("Other", "assistant", "");
+    const auto other = agents.create_agent("Other", "assistant");
     const std::string oid = other.id;
 
     assert(secrets.put("TOKEN_ONE", "value-one"));

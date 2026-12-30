@@ -92,12 +92,10 @@ std::string MigrationService::begin(const std::string& agent_id,
         throw std::invalid_argument("target worker '" + target_worker +
                                     "' is offline");
 
-    if (chat_ && chat_->agent_busy(agent_id) && !force)
-        throw std::invalid_argument(
-            "agent is mid-turn; retry when idle or pass force");
-
-    // Provider/model selection is hub-global and follows the roster agent.
-    // Worker-local model availability is not a migration precondition.
+    if (chat_ && chat_->agent_busy(agent_id))
+        throw std::invalid_argument("wait for this CLI turn to finish before moving it");
+    if (!channel_.supports_cli(a->worker,a->cli) || !channel_.supports_cli(target_worker, a->cli))
+        throw std::invalid_argument("target worker lacks CLI protocol or selected engine");
 
     Migration m;
     m.agent_id = a->id;
@@ -125,6 +123,7 @@ void MigrationService::cancel(const std::string& job_id) {
         return;
     }
     if (job->state == "importing") {
+        auto a=agents_.get_agent(job->agent_id);
         // The extract/spawn may have landed — remove the placement so
         // no orphan copy survives a cancel.
         send(job->target_worker, {{"op", "agent_migrate_teardown"},
@@ -251,7 +250,7 @@ void MigrationService::send_import(const Migration& job) {
           {"agent_id", a->id},
           {"name", a->name},
           {"target_type", job.target_type},
-          {"model", a->model},
+          {"cli", a->cli},
           {"memory", a->memory},
           {"cpus", a->cpus},
           {"type", a->type},
@@ -264,10 +263,9 @@ void MigrationService::flip_roster(const Migration& job) {
     auto a = agents_.get_agent(job.agent_id);
     if (!a) throw std::runtime_error("agent vanished mid-migration");
     const bool tgt_host = job.target_type == "host";
-    agents_.update_agent(a->id, a->name, a->role, a->model, a->workspace_mode, a->avatar,
+    agents_.update_agent(a->id, a->name, a->role, a->workspace_mode, a->avatar,
                          job.target_worker,   // worker = "" keeps; we set it
-                         a->mcp_servers, a->type, a->memory, a->cpus,
-                         a->thinking_level, tgt_host ? 1 : 0);
+                         a->mcp_servers, a->type, a->memory, a->cpus, tgt_host ? 1 : 0);
 }
 
 void MigrationService::rollback(const Migration& job, const std::string& why) {
@@ -275,10 +273,10 @@ void MigrationService::rollback(const Migration& job, const std::string& why) {
     if (a) {
         const bool src_host = job.source_type == "host";
         try {
-            agents_.update_agent(a->id, a->name, a->role, a->model,
+            agents_.update_agent(a->id, a->name, a->role,
                                  a->workspace_mode,
                                  a->avatar, job.source_worker, a->mcp_servers,
-                                 a->type, a->memory, a->cpus, a->thinking_level,
+                                 a->type, a->memory, a->cpus,
                                  src_host ? 1 : 0);
             if (auto respawned = agents_.get_agent(a->id))
                 hub_.spawn_agent(*respawned);
@@ -326,6 +324,9 @@ void MigrationService::drive(const Migration& job) {
     // (Re-)send the frame belonging to the current state. Every op is
     // idempotent per job_id (worker staging keyed by job), so re-driving
     // after a restart is safe.
+    const auto current=agents_.get_agent(job.agent_id);
+    if (!current) return fail(job,"agent missing");
+    if (current->cli.empty()) return fail(job,"select a CLI first");
     const std::string& s = job.state;
     if (s == "pending") {
         store_.set_state(job.id, "exporting", "", "stopping + exporting state");
@@ -333,7 +334,7 @@ void MigrationService::drive(const Migration& job) {
                                  {"job_id", job.id},
                                  {"agent_id", job.agent_id},
                                  {"name", agent_name_of(agents_, job.agent_id)},
-                                 {"force", job.force}});
+                                 {"source_host",current->host_agent},{"force", true}});
     } else if (s == "transferring") {
         // NEVER re-drive data_begin here: the source is mid-stream and
         // a restart at seq 0 would corrupt the target's append. A live
@@ -362,7 +363,7 @@ void MigrationService::drive(const Migration& job) {
                                  {"job_id", job.id},
                                  {"agent_id", job.agent_id},
                                  {"name", agent_name_of(agents_, job.agent_id)},
-                                 {"force", job.force}});
+                                 {"source_host",current->host_agent},{"force", true}});
     }
     // verifying: awaiting a worker reply; the sweep handles verifying
     // deadlines below.
@@ -382,8 +383,13 @@ void MigrationService::sweep() {
                     deadline = it->second;
                 }
             }
-            const std::string st = hub_.agent_state(job.agent_id);
-            if (st == "ready") {
+            const auto placement=agents_.get_agent(job.agent_id);
+            auto status=hub_.cli_status(job.agent_id);
+            if (placement && status.contains("error_code") && !job.no_rollback) {
+                rollback(job,"target CLI unavailable: "+status.value("error_code","startup_failed"));
+                continue;
+            }
+            if (placement && (status.value("profile",json::object())==placement->cli && status.value("worker","")==job.target_worker)) {
                 {
                     std::lock_guard<std::mutex> lk(m_);
                     verifying_deadline_.erase(job.id);

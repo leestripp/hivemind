@@ -1,5 +1,5 @@
 // test_delivery_store (Phase 66a): DeliveryStore state machine,
-// idempotency, orphan requeue, relay links, read high-water marks.
+// idempotency, upgrade recovery, relay links, read high-water marks.
 
 #include "hivemind/DeliveryStore.h"
 
@@ -81,9 +81,9 @@ int main() {
     assert(!store.has_live_wake("agent-b", "msg-1"));
 
     // ── dispatch -> done ─────────────────────────────────────────────
-    store.mark_dispatched(id1, "t-100");
+    store.claim_cli({id1}, "cli-100");
     d = store.get(id1);
-    assert(d && d->state == "dispatched" && d->task_id == "t-100");
+    assert(d && d->state == "dispatched" && d->task_id == "cli-100");
     assert(!d->dispatched_at.empty());
     // idempotency still holds while dispatched
     assert(store.has_live_wake("agent-a", "msg-1"));
@@ -97,7 +97,7 @@ int main() {
     assert(oldest && oldest->id == id2);
 
     // ── error + dropped ──────────────────────────────────────────────
-    store.mark_dispatched(id2, "t-101");
+    store.claim_cli({id2}, "cli-101");
     store.mark_error(id2, "worker offline");
     d = store.get(id2);
     assert(d && d->state == "error" && d->error == "worker offline");
@@ -106,14 +106,14 @@ int main() {
     d = store.get(id3);
     assert(d && d->state == "dropped" && d->error == "muted");
 
-    // ── orphan requeue ───────────────────────────────────────────────
+    // ── upgrade recovery ───────────────────────────────────────────────
     const std::string id4 = store.enqueue(make_wake("agent-d", "msg-5"));
-    store.mark_dispatched(id4, "t-102");
-    const int requeued = store.requeue_orphans();
-    assert(requeued == 1);           // only id4 was dispatched
+    store.claim_cli({id4}, "t-102");
+    const int retired = store.retire_untracked_dispatches();
+    assert(retired == 1);           // only id4 was dispatched
     d = store.get(id4);
-    assert(d && d->state == "queued" && d->task_id.empty());
-    assert(d->dispatched_at.empty());
+    assert(d && d->state == "error" && d->error_code == "outcome_unknown");
+    assert(store.retire_untracked_dispatches() == 0);
 
     // ── list / sent_by ───────────────────────────────────────────────
     store.enqueue(make_wake("agent-a", "msg-6", "sender-x"));
@@ -124,7 +124,7 @@ int main() {
     assert(for_a.size() == 3);       // all three as target
     auto queued_only = store.list("", "queued", 50);
     // + msg-src and bare (both still queued on agent-src)
-    assert(queued_only.size() == 5);
+    assert(queued_only.size() == 4);
     auto by_x = store.sent_by("sender-x", 10);
     assert(by_x.size() == 1 && by_x[0].source_message_id == "msg-6");
 

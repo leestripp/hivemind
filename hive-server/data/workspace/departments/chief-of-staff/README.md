@@ -1,10 +1,9 @@
-# Chief of Staff
+# Chief of staff
 
-Scope: coordination across departments, tracking, meeting notes, ops.
+Track initiatives, meetings and cross-department work.
 
-Agents here: *(add as roster grows)*
+- Keep one Markdown tracker per initiative under `tracking/`.
+- Date notes under `meetings/` and link to project decisions.
+- Return rollups in the requesting thread. Link shared files or attach the report.
 
-Conventions:
-- `tracking/` — status trackers per initiative (markdown tables).
-- `meetings/` — notes by date (`2026-08-24-weekly.md`).
-- Weekly rollups summarize what's in each department's folder.
+[Workspace map](../../index.md)

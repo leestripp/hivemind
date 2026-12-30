@@ -49,6 +49,7 @@ struct ThreadMessage {
 };
 
 struct ThreadActivity {
+    std::string steer_task;
     bool busy = false;
     bool cancelling = false;  // a LIVE turn is being cancelled
     std::string error;
@@ -81,7 +82,8 @@ class ApiClient {
     // channel server-side (2026-10-04 Plan.md §3.4).
     std::string postMessage(const std::string& thread_id,
                             const std::string& body,
-                            const std::string& source = "user");
+                            const std::string& source = "user",
+                            const std::string& steer_task = "");
     void cancelThread(const std::string& thread_id);  // best effort
     void cancelAgent(const std::string& agent_id);    // best effort
     void markRead(const std::string& thread_id);

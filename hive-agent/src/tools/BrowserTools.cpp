@@ -1,4 +1,5 @@
 #include "tools/BrowserTools.h"
+#include "tools/SecretTools.h"
 
 #include "core/Subprocess.h"
 
@@ -49,7 +50,7 @@ bool valid_secret_name(const std::string& name) {
 /// Run the in-container driver and return its one-line JSON result.
 /// Never throws: failures become {"status":"error"} so the agent can
 /// report and recover.
-json run_driver(const std::string& cmdline, int timeout_s) {
+json run_driver(const std::string& cmdline, int timeout_s, std::string grant = {}) {
     if (!std::filesystem::exists(kDriver))
         return {{"status", "error"},
                 {"error",
@@ -57,8 +58,8 @@ json run_driver(const std::string& cmdline, int timeout_s) {
                  "tools require the hive-agent:browser image variant"}};
 
     timeout_s = std::clamp(timeout_s, 5, 180);
-    auto res = Subprocess::execute_shell(cmdline, "/workspace",
-                                         timeout_s * 1000);
+    auto res = Subprocess::execute_combined(cmdline, "/workspace", timeout_s * 1000,
+                                             nullptr, std::move(grant));
     if (res.timed_out)
         return {{"status", "error"},
                 {"error", "browser action timed out after " +
@@ -230,17 +231,17 @@ json BrowserFillSecretTool::execute(const json& args, HostToolContext& /*ctx*/) 
     std::string env_name = "HIVE_SECRET_" + name;
     if (field == "username")      env_name += "_USER";
     else if (field == "password") env_name += "_PASS";
-    if (std::getenv(env_name.c_str()) == nullptr)
+    const char* value = granted_value(env_name.c_str());
+    if (!value)
         return {{"status", "error"},
                 {"error", "secret '" + name +
                               (field.empty() ? "" : "' field '" + field) +
                               "' is not granted to you"}};
 
-    // The value rides into the driver via the inherited environment —
-    // never through this tool's args or output.
+    // Pass only this grant to the driver through its private environment.
     return run_driver(std::string("python3 ") + kDriver + " secret " +
                           q(selector) + " " + q(env_name),
-                      /*timeout_s=*/60);
+                      /*timeout_s=*/60, env_name + "=" + value);
 }
 
 }  // namespace hive

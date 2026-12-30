@@ -94,9 +94,9 @@ int main() {
     // Roster routes aren't registered here — create agents store-direct.
     // (RosterRoutes already regression-covers worker validation.)
     const std::string local_id =
-        agents.create_agent("Localo", "x", "", "shared", "", "local").id;
+        agents.create_agent("Localo", "x", "shared", "", "local").id;
     const std::string buzz =
-        agents.create_agent("Buzz", "news", "", "shared", "", "testrig").id;
+        agents.create_agent("Buzz", "news", "shared", "", "testrig").id;
 
     // agent on hub-side "local" → 400 (not migratable yet)
     r = request("POST", port, "/api/agents/" + local_id + "/migrate",

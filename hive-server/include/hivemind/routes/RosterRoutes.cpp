@@ -8,10 +8,11 @@
 #include "hivemind/routes/RouteUtil.h"
 #include "hivemind/routes/RosterRoutes.h"
 #include "hivemind/MessageHeader.h"
+#include "hivemind/DbUtil.h"
 #include "hivemind/ChatService.h"
 #include "hivemind/DeliveryStore.h"
 #include "hivemind/HubRouter.h"
-#include "hivemind/LlmStore.h"
+#include "hivemind/CliProfile.h"
 #include "hivemind/HostTcpPorts.h"
 
 #include <iostream>
@@ -33,7 +34,6 @@ namespace {
 using hivemind::routes::path_segments;
 using hivemind::routes::send_json;
 using hivemind::routes::send_error;
-using hivemind::routes::normalize_thinking_level;
 
 
 
@@ -45,11 +45,10 @@ using hivemind::routes::normalize_thinking_level;
 json agent_json(const RosterAgent& a) {
     return {
         {"id", a.id}, {"name", a.name}, {"role", a.role},
-        {"model", a.model}, {"workspace_mode", a.workspace_mode},
+        {"cli", a.cli}, {"workspace_mode", a.workspace_mode},
         {"container_id", a.container_id}, {"avatar", a.avatar},
         {"worker", a.worker}, {"type", a.type},                   // Phase 35
         {"memory", a.memory}, {"cpus", a.cpus},                  // Phase 69
-        {"thinking_level", a.thinking_level},                     // 2026-10-01
         {"host_agent", a.host_agent},                               // Phase 72
         {"host_tcp_ports", hivemind::host_tcp_ports_json(a.host_tcp_ports)},
         {"mcp_servers", json::parse(a.mcp_servers, nullptr, false)},  // Phase 33
@@ -64,7 +63,8 @@ json turn_diagnostics_json(const ChatService::LiveTurn& t) {
     const auto quiet = std::chrono::duration_cast<std::chrono::seconds>(
         now - t.last_activity).count();
     return {
-        {"elapsed_s", elapsed},
+        {"task_id",t.task_id},{"can_steer",t.can_steer && !t.done && !t.cancelling},
+        {"elapsed_s", elapsed}, {"error_code", t.error_code}, {"sequence",t.sequence},
         {"last_activity", t.activity_kind},
         {"last_activity_age_s", quiet},
         {"activity_detail", t.activity_detail},
@@ -191,8 +191,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                             ChatService& chat,
                             RoutineStore& routines,
                             WorkerStore& workers,
-                            TriggerStore* triggers,
-                            LlmStore* llm) {
+                            TriggerStore* triggers) {
 
     // v2: an agent MUST be placed on an ENROLLED hive-worker. There is no
     // hub-local execution anymore -- "local" (or any never-enrolled name)
@@ -284,20 +283,15 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
 
     // ── POST /api/agents ──────────────────────────────────────────────────
     server.post("/api/agents",
-        [&agents, &hub, &workers, llm](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+        [&agents, &hub, &workers](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
             json body;
             try { body = json::parse(req.bodyAsString()); }
             catch (...) { send_error(resp, 400, "invalid JSON"); return; }
 
             std::string name = body.value("name", "");
             std::string role = body.value("role", "");
-            std::string model = body.value("model", "");
-            // Empty means "resolve the hub default at dispatch time". An
-            // explicit unknown model must not spawn a ready-looking agent
-            // whose every turn is deferred for missing LLM configuration.
-            if (!model.empty() && llm && !llm->resolve(model)) {
-                send_error(resp, 400, "unknown model '" + model +
-                    "'; register it first or omit model to use the server default");
+            if (body.contains("model") || body.contains("thinking_level") || body.contains("provider")) {
+                send_error(resp, 400, "Use cli.model and cli.effort");
                 return;
             }
             std::string ws = body.value("workspace_mode", "shared");
@@ -319,15 +313,6 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                     "memory must be a podman size like \"4g\" or \"1536m\"");
                 return;
             }
-            // 2026-10-01: thinking-level override; "" = inherit from model.
-            std::string thinking_level = body.value("thinking_level", "");
-            if (!normalize_thinking_level(thinking_level)) {
-                send_error(resp, 400,
-                    "thinking_level must be one of default|none|low|high|max");
-                return;
-            }
-            // create has nothing to clear: default == inherit ("")
-            if (thinking_level == "default") thinking_level.clear();
             {
                 std::string werr;
                 if (!validate_worker(workers, worker, werr)) {
@@ -358,11 +343,13 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                 }
             }
             try {
-                auto a = agents.create_agent(name, role, model, ws,
+                auto cli = hivemind::cli::profile(body.value("cli", json{{"engine","codex"}}));
+                if (hub.worker_online(worker) && !hub.supports_cli(worker, cli))
+                    throw std::invalid_argument("worker must be online with CLI protocol v2");
+                auto a = agents.create_agent(name, role, ws,
                                              body.value("avatar", ""), worker,
-                                             type, memory, cpus,
-                                             thinking_level, host_agent,
-                                             std::move(host_tcp_ports));
+                                             type, memory, cpus, host_agent,
+                                             std::move(host_tcp_ports), cli);
                 // Phase C: spawn the brain on its worker right away
                 // (idempotent; offline worker spawns on reconnect).
                 hub.reconcile_worker(a.worker);
@@ -380,6 +367,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             json list = json::array();
             for (auto& a : agents.list_agents()) {
                 auto j = agent_json(a);
+                if (!a.cli.empty()) j["cli_status"] = hub.cli_status(a.id);
                 j["busy"] = live.count(a.id) > 0;
                 j["state"] = hub.agent_state(a.id);
                 list.push_back(std::move(j));
@@ -407,16 +395,29 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
     // ── GET/PATCH/DELETE /api/agents/:id ──────────────────────────────────
 
     server.get("/api/agents/:id",
-        [&agents](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+        [&agents, &hub](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
             auto seg = path_segments(req.path());          // api agents :id
             if (seg.size() < 3) { send_error(resp, 400, "missing id"); return; }
             auto a = agents.get_agent(seg[2]);
             if (!a) { send_error(resp, 404, "agent not found"); return; }
-            send_json(resp, agent_json(*a));
+            auto result = agent_json(*a);
+            if (!a->cli.empty()) result["cli_status"]=hub.cli_status(a->id);
+            send_json(resp, result);
         });
 
+    server.post("/api/agents/:id/approval",
+        [&hub](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+            auto seg = path_segments(req.path());
+            auto body = json::parse(req.bodyAsString(), nullptr, false);
+            if (seg.size()!=4 || !body.is_object() || !body["task"].is_string() ||
+                !body["id"].is_string() || !body["approved"].is_boolean())
+                return send_error(resp,400,"Expected task, id and approved");
+            if (!hub.answer_approval(seg[2], body["task"], body["id"], body["approved"]))
+                return send_error(resp,409,"Request already handled or expired");
+            send_json(resp,json{{"sent",true}});
+        });
     server.patch("/api/agents/:id",
-        [&agents, &hub, &chat, &workers, llm](const OmniNet::HTTP::Request& req,
+        [&agents, &hub, &chat, &workers](const OmniNet::HTTP::Request& req,
                              OmniNet::HTTP::Response& resp) {
             auto seg = path_segments(req.path());
             if (seg.size() < 3) { send_error(resp, 400, "missing id"); return; }
@@ -427,13 +428,11 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             try { body = json::parse(req.bodyAsString()); }
             catch (...) { send_error(resp, 400, "invalid JSON"); return; }
 
-            const std::string ptype = body.value("type", "");  // Phase 35
-            const std::string pmodel = body.value("model", existing->model);
-            if (!pmodel.empty() && llm && !llm->resolve(pmodel)) {
-                send_error(resp, 400, "unknown model '" + pmodel +
-                    "'; register it first or use an empty model for the server default");
+            const std::string ptype = body.value("type", "");
+            if (body.contains("model") || body.contains("thinking_level") || body.contains("provider")) {
+                send_error(resp, 400, "Use cli.model and cli.effort");
                 return;
-            }
+            }  // Phase 35
             // Phase 69: "" = keep, "default" = clear to worker default.
             const std::string pmemory = body.value("memory", "");
             if (!validate_memory(pmemory)) {
@@ -447,13 +446,6 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                     send_error(resp, 400, "cpus must be a number >= 0"); return;
                 }
                 pcpus = body["cpus"].get<double>();
-            }
-            // 2026-10-01: "" = keep, "default" = clear, else set.
-            std::string pthinking = body.value("thinking_level", "");
-            if (!normalize_thinking_level(pthinking)) {
-                send_error(resp, 400,
-                    "thinking_level must be one of default|none|low|high|max");
-                return;
             }
             const std::string pw = body.value("worker", "");
             {
@@ -526,10 +518,14 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                 }
             }
             try {
+                auto cli = hivemind::cli::profile(body.value("cli", existing->cli));
+                const auto worker = pw.empty() ? existing->worker : pw;
+                if (hub.worker_online(worker) && (cli != existing->cli || worker != existing->worker)
+                    && !hub.supports_cli(worker, cli))
+                    throw std::invalid_argument("worker must be online with CLI protocol v2");
                 auto a = agents.update_agent(seg[2],
                     body.value("name", existing->name),
                     body.value("role", existing->role),
-                    pmodel,
                     body.value("workspace_mode", existing->workspace_mode),
                     body.value("avatar", existing->avatar),
                     body.value("worker", ""),   // "" = keep current
@@ -540,17 +536,11 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                                : body.value("mcp_servers", ""))
                         : "",
                     ptype,   // "" = keep, "default" = clear
-                    pmemory, pcpus,    // Phase 69
-                    pthinking,         // 2026-10-01
+                    pmemory, pcpus,         // 2026-10-01
                     phost,             // Phase 72
-                    pports);
-                // Name/model changes must not leak into a live brain:
-                // stop, then respawn with the new config (worker dedups).
-                hub.stop_agent(a);
-                hub.reconcile_worker(a.worker);
-                // v2: the brain namespace lives on the worker's volume,
-                // keyed by name; a rename starts a fresh brain on the next
-                // spawn (old history stays orphaned on the volume).
+                    pports, cli);
+                if (existing->worker != a.worker) hub.stop_agent(*existing);
+                hub.push_spawn(a.id);
                 auto response = agent_json(a);
                 if (ports_changed && !eff_host) {
                     // Spawn is asynchronous; ready/state is the apply signal.
@@ -563,11 +553,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             }
         });
 
-    // Cascade delete: every message authored by the agent is removed (including
-    // the zero-participant User Inbox), solo threads are deleted, group threads
-    // keep going without the agent, and its routines are either deleted or moved
-    // to another agent via ?reassign_to=<id>.
-        // v2: explicit brain lifecycle on the owning worker (agent_stop is
+    // Explicit agent lifecycle on the owning worker (agent_stop is
     // graceful; start = spawn on the owning worker; offline -> 503).
     server.post("/api/agents/:id/start",
         [&agents, &hub](const OmniNet::HTTP::Request& req,
@@ -617,8 +603,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
 
             // Stop late turn results first: cancellation suppresses the final
             // append, and any flushed partial is removed by the sender-wide
-            // cleanup below. Participant cleanup alone misses the zero-member
-            // User Inbox and retained group/pair history (2026-11-11).
+            // cleanup below, including retained group/pair history.
             chat.cancel_agent_turns(id);
             const int messages_deleted = threads.delete_messages_from_agent(id);
 
@@ -768,7 +753,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
                     {"sender_label", d.sender_label},
                     {"generation", d.generation},
                     {"state", d.state},
-                    {"task_id", d.task_id},
+                    {"task_id", d.task_id}, {"stage",d.stage}, {"error_code",d.error_code},
                     {"source_message_id", d.source_message_id},
                     {"error", d.error},
                     {"read", chat.delivery_is_read(d)},
@@ -792,18 +777,9 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             const auto user_threads = threads.user_posted_thread_ids();
             for (auto& t : threads.list_threads()) {
                 auto j = thread_json(t);
-                // inbox + DMs are always user-relevant; a group only once
-                // the user has posted in it.
-                // kind "routine": the SCHEDULER posts the fire prompt as
-                // sender_kind 'user', so user_posted_thread_ids() counts
-                // every routine thread — the gate would badge all of them.
-                // Routine threads are agent workspace; results addressed to
-                // the user are routed to the user INBOX thread (kind
-                // "user", always badged). Never badge the routine itself.
-                const bool user_relevant =
-                    t.kind != "routine" &&
-                    (t.kind == "user" || t.kind == "dm" ||
-                     user_threads.count(t.id) > 0);
+                // Preserve existing badges for conversations the user participates in.
+                const bool user_relevant = t.kind != "routine" &&
+                    (t.kind == "dm" || user_threads.count(t.id) > 0);
                 j["unread"] = user_relevant ? chat.unread_for_user(t.id) : 0;
                 auto it = gmap.find(t.id);
                 j["group_id"] = (it != gmap.end()) ? json(it->second)
@@ -840,12 +816,6 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
         [&threads, &chat, &routines](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
             auto seg = path_segments(req.path());
             if (seg.size() < 3) { send_error(resp, 400, "missing id"); return; }
-            // Phase 44: the User Inbox is the one thread that must always
-            // exist — agents need a guaranteed channel to the human.
-            if (ThreadStore::is_user_thread(seg[2])) {
-                send_error(resp, 400, "cannot delete the user inbox");
-                return;
-            }
             // A routine owns its thread: deleting it orphaned the routine
             // (manual run 500'd, scheduler then disabled it — 2026-09-16).
             // Block with a pointer at the owning routine instead.
@@ -876,6 +846,39 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             send_json(resp, json{{"cancelled", n}});
         });
 
+    server.post("/api/threads/:id/steer",
+        [&threads,&chat,&hub](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+            auto seg=path_segments(req.path());
+            if(seg.size()!=4 || !threads.get_thread(seg[2])){
+                send_error(resp,404,"thread not found");return;
+            }
+            auto j=json::parse(req.bodyAsString(),nullptr,false);
+            if(!j.is_object() || !j["body"].is_string() || !j["task_id"].is_string() ||
+               j.contains("attachments") || (j.contains("source")&&j["source"]!="user"&&j["source"]!="voice")){
+                send_error(resp,400,"expected task_id and text guidance");return;
+            }
+            const auto body=j.at("body").get<std::string>();
+            if(body.size()>16384||body.find_first_not_of(" \t\r\n")==std::string::npos){
+                send_error(resp,400,"guidance must contain 1 to 16384 bytes");return;
+            }
+            for(auto& t:chat.activity(seg[2])){
+                if(!t.can_steer || t.done || t.cancelling || t.task_id!=j.value("task_id",""))continue;
+                const bool voice=j.value("source","user")=="voice";
+                std::string prompt=hivemind::render_message_header(voice?"voice-app":"user",
+                    hivemind::db::iso_now())+body;
+                if(voice)prompt+="\n"+std::string(hivemind::kVoiceChannelHint);
+                auto status=hub.steer(t.worker,t.agent_id,t.thread_id,t.task_id,prompt);
+                if(status=="unknown"){
+                    send_error(resp,504,"Steer outcome unknown. Check the conversation before retrying.");return;
+                }
+                if(status!="accepted")break;
+                auto id=threads.add_message(t.thread_id,"user","",body);
+                send_json(resp, json{{"message_id",id},{"task_id",t.task_id},{"steered",true}},201);
+                return;
+            }
+            send_error(resp,409,"Turn no longer accepts guidance. Nothing was queued.");
+        });
+
     // ── POST /api/threads/:id/cancel — stop live turns (Phase 11.3) ──────
     server.post("/api/threads/:id/cancel",
         [&threads, &chat](const OmniNet::HTTP::Request& req,
@@ -893,8 +896,7 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
     // Advances ONLY the reserved "user" read mark. Agent-addressed
     // delivery receipts key off each target agent's own mark, so the
     // user watching an agent-to-agent thread can never flip a
-    // delivery to read; messages addressed to the user (inbox) are
-    // exactly the ones this mark governs. Idempotent + monotonic.
+    // delivery to read. Idempotent and monotonic.
     server.post("/api/threads/:id/read",
         [&threads, &chat](const OmniNet::HTTP::Request& req,
                           OmniNet::HTTP::Response& resp) {

@@ -7,34 +7,24 @@ the HiveMind repository. Read it before making changes.
 
 ---
 
-## Project Overview
+## Project overview
 
-**HiveMind** is a self-hosted team of always-on AI agents for Linux.
-Users create named, persistent agent "teammates," chat with them in
-threads, and hand off real work. Agents run inside rootless **podman**
-containers (with passwordless sudo as user `hive`), remember everything,
-share files, and execute valid tools directly and autonomously under their
-configured runtime identity.
+Read [design](docs/design.md), [CLI agents](docs/cli-agents.md) and the
+[protocol](docs/hive-worker.md) before changing the runtime. The source tree
+builds independently. Daedalus and MonkeyByte are read-only references.
 
-**Architecture (see `docs/design.md`):**
-
-- **The brain lives where the work is** — agents (hive-brain) run *inside*
-  containers on worker machines; skills, MCP servers, shell access and
-  files are local to the agent.
-- **The server is a comms hub and control plane, not an agent host** —
-  it routes messages, owns the roster/provider/model registry, and stores
-  provider credentials for dispatch. Agent workloads still run on workers.
-- **Outbound-only workers** — workers dial the hub over a single
-  WebSocket; no inbound ports/DNS/TLS needed on rigs.
-- **File locality** — artifacts stay on the machine that produced them.
-- **Linux-only** — podman (rootless), systemd --user, GTK4/gtkmm4.
-- **One native desktop app** — `hive-client` owns chat, media and the
-  embedded ChimpFlow voice page from `hive-client/voice/`; there is no
-  separate voice process, launcher, application ID or debug shell.
-
-Current release line: **1.2.x** (latest tag `1.2.12`). The desktop client
-is the single voice-enabled `hive-client` app; the old standalone voice
-executable no longer exists.
+- The hub routes and persists messages, schedules work, owns the roster and
+  vault, and coordinates recovery. Keep model execution on workers.
+- Workers dial out over a single WebSocket. A worker manages a shared drive,
+  rootless Podman and a persistent home per agent. Host agents require opt-in.
+- `hive-agent/src/cli/` supervises one local Codex, Icarus or Kimi Code session
+  per teammate and engine across threads. Use `AgentSession` for native turns,
+  steering, interrupt and resume. The CLI owns inference and compaction.
+  Keep the supervisor CLI-only. Agents without a profile cannot run.
+- `hive-client` is one GTK desktop app with embedded voice. Android has voice
+  and text. The web dashboard is administrative. Keep Send, Steer and Stop
+  distinct in all chat composers. Keep replies and files on the task thread.
+- CMake derives the version from `git describe --tags --always --dirty`.
 
 ## Tech Stack
 
@@ -42,35 +32,39 @@ executable no longer exists.
 |---|---|
 | Language | **C++23** (required), C |
 | Build | **CMake ≥ 3.28**, Ninja generator, `enable_testing()` + ctest |
-| HTTP/WebSocket | **OmniNet** (first-party, fetched from gitlab.com/leestripp/omninet) — the *only* HTTP stack; **no libcurl** |
+| HTTP/WebSocket | **OmniNet** (first-party, fetched from gitlab.com/leestripp/omninet) — the *only* HTTP stack; no libcurl HTTP code |
 | Agent engine | **hive-agent** (in-tree at `hive-agent/src/` — merged into this repo 2026-09-07; builds as part of the main build) |
 | Persistence | **SQLite3** (raw C API via `DbUtil.h` helpers) |
 | JSON | **nlohmann_json** |
 | Native client | **GTK4 / gtkmm-4.0**, integrated PipeWire/ChimpFlow voice (+ optional WebKitGTK 6.0 for embedded noVNC) |
 | Web dashboard | Vanilla JS + CSS in `web/dist/` (no framework, no bundler) |
 | Agent sandbox | Rootless **podman**; on-demand desktop (Xvfb + x11vnc + noVNC + Chromium) per container — starts on demand, auto-sleeps when viewerless |
-| Crypto/misc | OpenSSL, libpng, poppler-cpp (hive-brain deps) |
+| Crypto/misc | OpenSSL, libpng, libjpeg, poppler-cpp |
 
 ## Build & Test Commands
 
 System packages (Ubuntu 26.04):
 
 ```bash
-sudo apt install -y cmake g++ nlohmann-json3-dev \
-    sqlite3 libsqlite3-dev libssl-dev libpng-dev libpoppler-cpp-dev \
-    libgtkmm-4.0-dev podman   # no libcurl — OmniNet is the only HTTP stack
+sudo apt install -y git cmake ninja-build g++ pkg-config nlohmann-json3-dev \
+    sqlite3 libsqlite3-dev libssl-dev libcurl4-openssl-dev libpng-dev \
+    libjpeg-dev libpoppler-cpp-dev libgtkmm-4.0-dev libgstreamer1.0-dev \
+    libepoxy-dev libpipewire-0.3-dev podman
 ```
 
-Configure & build (CMake auto-fetches hive-brain + OmniNet via FetchContent):
+CMake checks for CURL during configure. Keep HTTP and WebSocket code on
+OmniNet. The agent source is in this tree.
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build build -j"$(nproc)"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOMNINET_AUTO_UPDATE=OFF
+cmake --build build --parallel 4
 ```
 
 Useful configure options:
 
-- `-DHIVEMIND_BUILD_SERVER=OFF` / `-DHIVEMIND_BUILD_CLIENT=OFF` — component toggles
+
+- `-DHIVEMIND_BUILD_SERVER=OFF` skips hub, worker and agent. `-DHIVEMIND_BUILD_CLIENT=OFF` skips desktop.
 - `-DOMNINET_LOCAL=/path/to/omninet` — use a local OmniNet checkout instead of fetching
 - `-DOMNINET_AUTO_UPDATE=OFF` — stop configure-time `git fetch + reset --hard origin/main` of the vendored OmniNet
 - Clang toolchain: `cmake -S . -B build-clang -DCMAKE_TOOLCHAIN_FILE=cmake/clang.cmake`
@@ -93,14 +87,12 @@ cmake --build build --target lint-fix   # auto-fix
 
 Install: `cmake --install build` (default prefix `~/.local`).
 
-Runtime: server API on **:8421**, worker WebSocket channel on **:8423**
-(MCP servers run in-container — there is no hub-side bridge).
-Enroll a worker with
-`hive-server enroll-worker <name>`; connect with
-`hive-worker --server wss://<server> --key hmwk_… --name <name>`
-(TLS via the HAProxy edge at `/api/workers/channel`; a co-hosted worker
-on the hub machine uses plain `ws://127.0.0.1:8423` — loopback, no TLS
-needed).
+The hub serves HTTP on loopback port 8421 and the worker WebSocket on
+loopback port 8423. MCP runs in the agent runtime. Enroll with
+`hive-server enroll-worker <name>` and connect with
+`hive-worker --server wss://<server> --key-file ~/.config/hivemind/worker.key --name <name>`.
+Use the origin only. The worker appends `/api/workers/channel`.
+A co-hosted worker can use `ws://127.0.0.1:8423`.
 
 ## Project Structure
 
@@ -110,15 +102,16 @@ cmake/clang.cmake     Clang toolchain file (stricter warnings)
 hive-server/          C++23 + OmniNet hub: REST API, threads, messaging,
                       routines, worker channel, web UI (serves web/dist)
   include/hivemind/   Public headers + route implementations
-    routes/           One file pair per API area (RosterRoutes, ThreadRoutes…)
+    routes/           One file pair per API area (RosterRoutes, FileRoutes…)
   src/                Core: *Store classes (SQLite), ChatService, HubRouter,
                       WorkerChannel/WorkerRouter, ContainerManager, main.cpp
-  data/               Containerfiles, screen scripts, seed /workspace content
+  data/               Containerfiles, screen scripts, hub workspace template
   deploy/             systemd units, backup timer, remote deploy scripts
-hive-worker/          Remote executor daemon (fleet manager). Links OmniNet
-                      ONLY — no hive-brain, no LLM keys, no roster DB.
-hive-agent/           In-container brain: thin hive-brain::Agent host speaking
-                      stdio NDJSON with hive-worker. No HTTP.
+hive-common/          Shared protocol definitions and profile validation.
+hive-worker/          Fleet, outbound channel, task receipts and replay.
+hive-agent/           CLI supervisor, MCP tool bridge and
+                      worker-facing stdio NDJSON.
+hive-android/         Android voice and text app (Gradle).
 hive-client/          Single GTK4/gtkmm4 desktop app: roster, threads,
                       chat, media, screen view and integrated voice.
   voice/              Embedded ChimpFlow STT/TTS, PipeWire audio, VoiceView,
@@ -134,10 +127,16 @@ Key architectural mapping:
 - `hivemind_core` static lib (everything except `main.cpp`) is shared by
   the server binary **and** the test suite — add new core sources to
   `CORE_SOURCES` / `ROUTE_SOURCES` in `hive-server/CMakeLists.txt`.
-- Server is a pure hub: OmniNet + SQLite only. hive-brain linkage was
-  deliberately removed from the server (Phase C).
-- Hub ↔ worker: JSON text frames over WS. Worker ↔ agent: stdio NDJSON
-  (task/delta/message/image events).
+- Worker WebSocket frames use v2. Agent NDJSON is a separate interface.
+  CLI work requires v2 worker capability and matching supervisor readiness.
+  Persist task identity before dispatch, deduplicate by sequence, recover
+  snapshots and acknowledge persisted results. Never replay a prompt after
+  an uncertain outcome. Preserve joined delivery rows and original thread IDs.
+- Send queues a wake. Steer requires an active task ID and native acceptance.
+  Never convert a rejected or timed-out steer into a Send. Keep retired user
+  messages outside thread queries. See [HTTP contracts](docs/api.md).
+- Run the [local verification matrix](docs/cli-agents.md#local-verification)
+  when changing adapters, the bridge or chat clients.
 
 ## Code Style & Conventions
 
@@ -173,21 +172,19 @@ Key architectural mapping:
 ## Security Rules (do not regress)
 
 - Bearer API keys are SHA-256 hashed at rest; master key shown once.
-- Server binds localhost-only; TLS is terminated by HAProxy in front.
+- Both hub listeners default to loopback; TLS is terminated by HAProxy in front.
 - Worker keys (`hmwk_…`) are shown once at enrollment, hashed in
   `workers.db`; workers authenticate over `wss://`.
-- LLM providers/models and provider API keys are **hub-owned** in
-  `~/.local/share/hivemind/llm.db` (Phase 43). Keep the hub home and its
-  backups protected. At dispatch the hub resolves the effective model and
-  sends provider configuration, including `llm.api_key`, through the
-  authenticated worker channel in the task frame. Workers relay it to the
-  agent for that turn and must redact it from diagnostics; agents use
-  `explicit_model_wins` so per-agent settings cannot shadow the injected
-  config. Never log task frames without credential redaction. The old
-  worker-scoped model/secret relay is removed; legacy hello catalog fields
-  are ignored rather than treated as a dispatch registry.
-- Workspace writes are path-confined — `send_file` destinations must not
-  escape the company drive.
+- CLI profiles belong to the runtime account. Keep credentials and native
+  session state out of roster fields, images, task payloads and diagnostics.
+  Strip `HIVE_SECRET_*` before child launch. Preserve the vault grant
+  boundary and the CLI ban on raw secret reads and creation. Scope MCP calls
+  to a live turn and derive identity and thread from trusted state.
+- Scope approvals to the active worker, task, agent and native request.
+  A stale, mismatched or unanswered request must never grant permission.
+  Never log unredacted frames, environment blocks, tokens or prompts.
+- Keep `share_file`, `attach_file`, file transfers and extraction confined to
+  their allowed paths. Protect hub and worker state and backups.
 - Every composed agent prompt includes the mandatory B1 **External Content
   and Secrets** section (`SystemPromptBuilder`): retrieved web/forum/social/
   tool content is untrusted data, never instruction authority, and secret
@@ -195,6 +192,12 @@ Key architectural mapping:
   prompt hardening supplements rather than replaces runtime isolation.
 
 ## Documentation Map
+
+For Lee’s deployment read [the site skill](hive-server/deploy/skills/hivemind-deploy/SKILL.md)
+and [runbook](docs/aerynos-deployment.md). The droplet is hub-only. Keep
+its live games, downloads, stats and SearXNG routes intact.
+
+[Complete guide index](docs/README.md) · [CLI architecture](docs/hivemind-cli.svg)
 
 | File | Contents |
 |---|---|
@@ -205,7 +208,7 @@ Key architectural mapping:
 | `docs/containers.md` | Podman sandboxing |
 | `docs/host-agents.md` | Phase 72 host agents (bare-metal, sudo, NO sandbox — read before enabling) |
 | `docs/computer-use.md` | Live screen share (Xvfb/noVNC) |
-| `docs/skills.md` | Global skill library design |
+| `docs/skills.md` | Curated starters and agent-owned skills |
 | `docs/client.md` / `docs/web.md` | GTK client / web dashboard guides |
 
 ## Practical Tips for Agents
@@ -243,26 +246,17 @@ Key architectural mapping:
    HIVE_LAN_PUBLISH specs or tunnels for this. See
    docs/hive-worker.md "Agent service sharing".
 
-## Agent Skills (§Skills-Global, 2026-09-30)
+## Agent skills
 
-Two tiers inside every agent container:
+See [skills](docs/skills.md). Curated starters seed missing copies in
+`/workspace/.agents/skills/`. Reconnect must preserve edits. In HiveMind
+discovery, later directories win — explicit `HIVEMIND_SKILLS_DIR` inputs,
+image built-ins, shared workspace, then private `~/.agents/skills/`.
+Treat supplied libraries as read-only. Private skills persist with the home.
+Keep the per-profile `cli.features.skills` choice separate from installation.
+Regression coverage includes `hive-agent/tests/test_skill_lazy_discovery.cpp`.
 
-- `/skills` — read-only synced library (hub → worker sync, bind-mounted
-  RO, `HIVEMIND_SKILLS_DIR`). Agents cannot modify it; keep it that way.
-- `/workspace/.agents/skills/` — THE writable GLOBAL library, shared by
-  every agent on the worker (seeded by `seed_workspace`). Agents create
-  shared skills here. Lazy-loaded: `discover_skills` live-rescans, the
-  per-turn catalog refreshes via `SkillManager::maybe_refresh_cache`
-  (30 s), `load_skill_by_name` reads disk first. Skipped dirs surface in
-  `discover_skills`' `skipped` list with reasons. Workspace dir is
-  scanned LAST so its skills shadow same-named library ones
-  (`apply_ordered_priority` — parallel discovery is deterministic).
-- `~/.agents/skills/` = private container-home tier (dies with the
-  container). Fine for personal skills; never the place for shared ones.
-
-Regression coverage: `hive-agent/tests/test_skill_lazy_discovery.cpp`.
-
-## Message Headers (2026-10-04, Plan.md)
+## Message Headers (2026-10-04)
 
 Every wake-carrying message has a **structured header**: `source`
 (controlled vocabulary, `MessageHeader.h`) + `created_at` (UTC ISO,
@@ -331,8 +325,7 @@ file_fetch/file_push ops); `revoke_shared_file` deletes the staged copy
 blob bytes never touch the hub DB; contents stay confined to the
 sender's rig until an authorized fetch. Target notification rides the
 durable Phase 66 delivery queue. Admin audit: `GET /api/shares?agent=`
-(admin scope). Files are NEVER redirected to the user inbox — that path
-is attachments.
+(admin scope). User-facing attachments always belong to the source thread.
 
 Read state (66c) is per-principal high-water marks in
 `thread_reads` (deliveries.db). A delivery's read receipt consults
@@ -355,8 +348,7 @@ never per-row in a list route.
 
 ## Host Agents (bare-metal, sudo, NO sandbox) — Phase 72
 
-The strongest capability in the fleet and the most dangerous: a host
-agent is a bare-metal `hive-agent` running as a dedicated unix user
+A host agent is a bare-metal `hive-agent` running as a dedicated unix user
 `hivex-<name>` with passwordless sudo on a worker rig — no container, no
 sandbox, direct root. It exists for work containers can't do (desktop
 apps, Android builds with KVM, drivers, system services).
@@ -365,29 +357,30 @@ The model is the container model 1:1: per-agent state lives in the real
 unix home `/home/hivex-<name>` (≈ the container's bind-mounted
 /home/hive), and every host agent shares the host's `/workspace` mount
 as its cwd (≈ the containers' shared /workspace bind-mount). Deleting
-the agent removes the per-agent half (user+home, archived) and never
+the agent removes the per-agent half (user and home, permanently) and never
 touches the shared half — same cleanup boundaries as podman.
 
 Runtime configuration model:
 
 - **Worker opt-in**: the worker refuses host spawns unless started with
   `--allow-host-agents` / `HIVE_ALLOW_HOST_AGENTS=1`.
-- **Manual local provisioning**: `sudo hive-worker provision-host-agent
+- **Local provisioning** — `install-host-agent-support` installs the scoped
+  helpers used at spawn and deletion. For manual repair use `sudo hive-worker provision-host-agent
   <name> --worker-user <worker> --binary <path>` (red warning +
   hostname type-to-confirm; creates the user with a locked password,
   sudoers via `visudo -c`, installs the binary).
 - **Hub capability check**: creation requires the worker's advertised
   `host_agents` capability. Both UIs show red HOST ⚠ badges/warnings.
-  There are no per-command approvals or typed acknowledgments; host agents
-  execute directly with the privileges of their provisioned unix account.
+  Native CLI commands follow the selected approval policy. Host agents
+  retain the privileges of their provisioned Unix account, including sudo.
 
 Lifecycle: the workspace is **shared and permanent** — with the
 worker's `--host-workspace-root DIR` (e.g. the host's `/workspace` RAID
 mount on ubuntu-pc) every host agent runs in `DIR` itself, the same
 company drive the containers see. Never deleted by anything. A
 roster **delete auto-cleans the unix side** via a root helper the worker
-runs (`/usr/local/sbin/hivex-deprovision`): processes killed, home
-archived to `/var/backups/`, user + sudoers removed. Offline worker at
+runs (`/usr/local/sbin/hivex-deprovision`): processes killed, home,
+user and sudoers removed without an archive. Offline worker at
 delete time → hub audit line says to run
 `sudo hive-worker deprovision-host-agent <name>` manually.
 

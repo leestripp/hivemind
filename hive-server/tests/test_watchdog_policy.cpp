@@ -30,11 +30,10 @@ public:
     std::vector<Dispatch> dispatches;
     int next = 0;
 
-    std::string dispatch(const RosterAgent&, const std::string&,
-                         const std::string&) override {
-        const std::string id = "watchdog-task-" + std::to_string(++next);
+    bool dispatch_cli(const RosterAgent&, const std::string&,
+                         const std::string&, const std::string& id) override {
         dispatches.push_back({id});
-        return id;
+        return true;
     }
 };
 
@@ -87,7 +86,7 @@ int main() {
     hub.set_chat_service(&chat);
 
     (void)workers.enroll("testrig");
-    const auto forge = agents.create_agent("Forge", "", "", "", "", "testrig");
+    const auto forge = agents.create_agent("Forge", "", "", "", "testrig");
     const auto dm = threads.create_thread("Forge", "dm", {forge.id});
 
     // A long turn with repeated bash calls remains live past the old 1200s

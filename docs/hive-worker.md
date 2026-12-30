@@ -1,23 +1,20 @@
 # hive-worker — fleet manager + comms router
 
+See [CLI agent runtime](cli-agents.md) for the v2 protocol, roster editor,
+image preparation and session recovery.
+
 A hive-worker runs on any Linux machine (including the hive-server host
 itself, for always-online agents) and owns everything compute: podman
 containers, the agents inside them, and the files they produce.
 
 ## Host agents (Phase 72)
 
-With `--allow-host-agents` (or `HIVE_ALLOW_HOST_AGENTS=1`) the worker
-additionally accepts **host agents**: bare-metal `hive-agent` processes
-running as a dedicated unix user `hivex-<name>` with passwordless sudo —
-NO container, NO sandbox. Machine-destroying power; see
-[docs/host-agents.md](host-agents.md) before opting in. Provisioning is
-manual and local only: `sudo hive-worker provision-host-agent <name>`
-(hostname type-to-confirm; creates user, sudoers entry via `visudo -c`,
-installs the binary). The hub checks the worker's advertised
-`host_agents` capability. No typed acknowledgment or command approval is
-required; host agents execute directly as their provisioned unix user.
-
-Two operational flags round the story out:
+With `--allow-host-agents` or `HIVE_ALLOW_HOST_AGENTS=1` the worker also
+accepts bare-metal supervisors running as `hivex-<name>` with passwordless
+sudo. **These accounts have full host privileges.** Read [host agents](host-agents.md)
+before installing support locally. The scoped `hivex-provision` helper
+can create accounts at spawn. Install and sign in the selected CLI as the
+runtime user. The hub checks `host_agents`. Native commands follow the selected CLI approval policy.
 
 - `--host-workspace-root DIR` (env `HIVE_HOST_WORKSPACE_ROOT`) — the
   SHARED workspace every host agent on the rig runs in (cwd = `DIR`
@@ -41,10 +38,9 @@ Two operational flags round the story out:
 
 ### Standard service account
 
-Fresh installs use a dedicated, unprivileged **`hivemind`** account on
-every worker. Do not run the worker from the operator's desktop account;
-that makes paths, permissions, and login-session lifetime machine-
-specific.
+For a headless rig use a dedicated, unprivileged **`hivemind`** account.
+[Lee's AerynOS workstation](aerynos-deployment.md) uses the desktop user's
+native worker service for rootless Podman, Wayland and PipeWire access.
 
 ```sh
 # As root/sudo on a new worker:
@@ -61,7 +57,10 @@ cp ~/hivemind/hive-server/deploy/hive-worker.service \
    ~/.config/systemd/user/hive-worker.service
 ```
 
-Fill in `@WORKER_NAME@` / `@WORKER_KEY@` in the unit. Mint the key on
+Build the [agent image](cli-agents.md#operator-setup) under this account.
+Replace `wss://hub.example.com` with the hub origin. Set `@WORKER_NAME@`
+in the unit and store the enrollment key alone in
+`~/.config/hivemind/worker.key` with mode 0600. Mint the key on
 the hub with `hive-server enroll-worker <name>`, then, still as
 `hivemind`, run:
 
@@ -72,7 +71,7 @@ systemctl --user is-enabled hive-worker
 systemctl --user is-active hive-worker
 ```
 
-The standard on-disk workspace is therefore always
+The standard on-disk workspace for this setup is
 `/home/hivemind/.local/share/hive-worker/workspace`. Container agents
 still see it as `/workspace` inside their containers. Its `second-brain/`
 directory is the worker-wide Markdown knowledge store exposed through the
@@ -159,29 +158,32 @@ every service restart — published container ports then refuse
 connections (the Phase 54 screen-share bug). Do not remove it.
 
 
+For the deployed workstation see [AerynOS desktop access](aerynos-deployment.md#desktop-access-and-cli-sign-in).
+Only the locally pinned `HIVE_DESKTOP_AGENT` gets the private read-only
+socket directory. This opt-in applies to normal and screen container creation.
+
 ## Connection
 
-One OUTBOUND WebSocket to the hub's dedicated worker port:
+Enroll on the hub under its service identity with
+`hive-server enroll-worker <name>`. Keep the one-time `hmwk_` key private.
+The worker opens one outbound WebSocket and appends `/api/workers/channel`
+to the supplied origin. Do not add the path or a trailing slash.
 
-```
-hive-worker --server wss://<server> --key hmwk_... --name <name>
-# dials  wss://<server>/api/workers/channel  (TLS via the HAProxy edge;
-# direct ws://<server>:8423 still works on a trusted LAN, and a
-# co-hosted worker uses ws://127.0.0.1:8423 — loopback needs no TLS)
+```sh
+hive-worker --server wss://hub.example.com --key-file ~/.config/hivemind/worker.key --name rig
 ```
 
-- Enrollment is CLI-only on the hub host: `hive-server enroll-worker
-  <name>` prints the raw `hmwk_` key once (SHA-256 hashed in workers.db).
-- No inbound ports, no DNS, no TLS setup on the rig -- it dials out.
-- Auth: first frame must be `{"op":"hello","worker","key","caps","proto",
-  "models"}`; the hub validates the key and replies `welcome` (or `error`
-  + close). Legacy `models`/`default_model` hello fields are accepted
-  and ignored: `/api/models` is backed by the hub-owned Phase-43 `llm.db`
-  registry, not negotiated per worker.
-- Reconnects with backoff (1s, 2s, 5s, ... capped). On every (re)connect
-  the hub re-syncs the skills library and replays `agent_spawn` for every
-  roster agent placed on this worker -- a rig can be wiped and rebuilt
-  from the hub.
+On the same machine use `ws://127.0.0.1:8423`. No inbound listener on the
+worker is needed for the channel. Shared LAN services are a separate opt-in.
+
+The first frame is `hello` with `worker`, `key`, `caps`, `proto: 2` and
+`versions: [2]`. The hub validates enrollment and returns `welcome.proto`
+or an error. Version 2 checks `caps.cli_engines`. The supervisor confirms
+the selected CLI, profile and capabilities.
+
+Reconnect uses backoff. The fleet survives socket loss. The hub resends
+missing starter skills, reconciles desired agents and resumes outstanding CLI
+tasks by ID. Roster replay cannot recover a lost home, account or workspace.
 
 ## Channel protocol (WS, JSON text frames)
 
@@ -191,14 +193,18 @@ Hub -> worker:
 |----|---------|---------|
 | `welcome` / `error` | | handshake reply |
 | `heartbeat_ack` | | application-level liveness reply to each worker heartbeat |
-| `task` | id, agent_id, thread_id, text, roster, user_inbox, disabled_skills, llm | run one agent turn (roster/user_inbox feed the agent's list_agents and read_user_inbox tools) |
-| `cancel` | agent_id | abort the in-flight turn |
-| `agent_spawn` | agent_id, name, model, system_prompt, mcp_servers, secret_env | create/ensure container + exec hive-agent. Re-spawn of a running agent compares the whole spec: identical = no-op, changed (new secret grants, model, prompt...) = graceful restart with the fresh spec (Phase 65) |
+| `task` | id, agent_id, thread_id, text, roster, cli | claimed CLI turn with optional handoff |
+| `approval_reply` | agent_id, thread_id, task, id, approved | one native action decision |
+| `steer` | id, task, agent_id, thread_id, text | correlated request for a running CLI task |
+| `task_resume` | task, agent_id, thread_id, optional cancel | obtain latest state or pending result |
+| `result_ack` | task identity | retire cached result after persistence |
+| `cancel` | agent_id, task when supplied | abort the in-flight turn |
+| `agent_spawn` | agent_id, name, cli, system_prompt, mcp_servers, secret_env | create/ensure container + exec hive-agent. Re-spawn of a running agent compares the whole spec: identical = no-op, changed (new secret grants, model, prompt...) = graceful restart with the fresh spec (Phase 65) |
 | `agent_stop` / `agent_remove` | agent_id | stop exec / reap container + home |
 | `exec` | id, agent, argv, env, timeout_s | one-shot command in the agent's container (exec_chunk/exec_done back) |
 | `file_fetch` / `file_push` / `file_list` | | move bytes hub<->worker workspace, list dirs |
 | `share_local_copy` / `share_delete` | id, src, dst / path | same-rig share fetch (copy staged blob to `incoming/`, ack via `share_copy_ack`) and revoke cleanup of `shared/<id>/` (2026-10-11 share_file) |
-| `skill_begin` / `skill_file` / `skill_end` / `skill_remove` | | stream the skills library to the worker |
+| `skill_begin` / `skill_file` / `skill_end` / `skill_remove` | | stream curated starters to the worker |
 | `screen_ctl` | | start/stop the agent's screen share |
 | `stream_open` / `stream_data` / `stream_close` | | bidirectional byte streams (VNC tunnel) |
 
@@ -209,7 +215,11 @@ Worker -> hub:
 | `hello`, `heartbeat` | handshake; liveness + per-agent state; heartbeat also carries `host` facts and `now` host telemetry (CPU, memory, disk, worker RSS, container count) every 15 s |
 | `agent_status` | ready / error / down per agent |
 | `spawn_req` | ask the hub to re-push `agent_spawn` (sent after a crash-respawn, which reuses the worker's cached spec — keeps secret grants/model/prompt fresh across restarts) |
-| `task_delta` | streamed reply text while a turn runs |
+| `task_ack` | CLI stages `received` and `started` |
+| `task_delta` / `task_snapshot` | public text with `seq` for CLI tasks, snapshot replaces partial text |
+| `task_progress` / `task_attachment` | live work diagnostics and files promoted before completion |
+| `steer_result` | request ID, task and native acceptance |
+| `msg_send_req` / `msg_status_req` / `msg_mark_req` | addressed communication and receipts with corresponding `*_resp` frames |
 | `task_result` | final reply body (or error) + any attachment records for a task |
 | `agent_msg` | agent->agent message (fan-in at the hub) |
 | `background_state` / `background_done` | managed background active count (durable idle gating); natural exit also wakes the originating thread |
@@ -247,27 +257,22 @@ Transport rules that are LOAD-BEARING (both ends):
 
 The worker owns a container per agent (`hive-<agent-id>`):
 
-- Image chain: `localhost/hive-agent:latest` (base) → `:gpu` (AMD ROCm
-  layer) → `:browser` (screen-stack layer: Xvfb/x11vnc/websockify/
-  Chromium + `hive-screen.sh`). `:latest` and `:gpu` build from the repo
-  ROOT (they COPY `build/hive-agent/hive-agent`); `:browser` builds from
-  `hive-server/data` (it COPYs `hive-screen.sh`). Built on the worker
-  with `--build-arg HIVE_UID=$(geteuid)` so the container user matches
-  the host uid. Non-GPU agents default to `:latest` (the retired `:v2`
-  tag is no longer referenced).
+- The base `localhost/hive-agent:latest` contains the supervisor, staged
+  CLIs, built-in skills and desktop stack. Both `:gpu` (ROCm and Blender)
+  and `:browser` (compatibility tag for screen pins) derive directly from
+  the base. Build from the repository root with the worker's UID. Refresh
+  derived images when changing the base. See [containers](containers.md).
 - Image drift: when an agent's container is STOPPED and its image id no
   longer matches the target tag (images rebuilt after a dep bump), the
   worker recreates it instead of resurrecting the stale one. Running
   containers are never bounced — they adopt the new image at their next
   natural restart.
-- Mounts: shared `/workspace` (all agents on this worker collaborate;
-  also each agent's hive-brain PROJECT ROOT -- state lives at
-  `/workspace/.hive-agent/<Name>/`), per-agent home volume
-  (`~/.local/share/hive-worker/home-<agentid>/`), `/skills` read-only
-  (synced library at hive-brain' global skills location).
+- Mount `workspace/` as `/workspace` and `home-<agent-id>/` as `/home/hive`
+  from the worker data directory. Shared skills live under `.agents/skills/`.
+  Keep native account state in the agent home. Icarus also uses a workspace
+  branch. Back up both mounts.
 - `--userns=keep-id` so container writes land as the worker user.
-- Rootless networking is a shared pasta netns -- see docs/containers.md
-  for the operational gotchas. Spawn's numeric `host_tcp_ports` array
+- Rootless containers use [pasta networking](containers.md#images-and-networking). Spawn's numeric `host_tcp_ports` array
   becomes a worker-owned `--network=pasta:-T,<port>...` mode (or plain
   `pasta` for empty). The worker validates and pins the desired list,
   compares `HostConfig.NetworkMode` with the retained
@@ -296,95 +301,77 @@ The worker owns a container per agent (`hive-<agent-id>`):
   "down" regardless of the remembered state (HubRouter::agent_state,
   2026-08-31: Bob-on-dev-rig showed "ready" on a powered-off rig).
 
-## Task routing (worker <-> hive-agent, NDJSON over exec stdio)
+## Task routing
 
-```
-hub --task--> worker --stdin--> hive-agent (podman exec -i, CWD=/workspace)
-hub <--ops--- worker <--stdout-- hive-agent
-```
+The worker starts `hive-agent` with the agent workspace as cwd. Stdin
+carries one JSON object per line. Reserve stdout for NDJSON events. The
+supervisor's child transports are separate from this stream.
 
-hive-agent stdin ops: `task` {id,text,thread_id}, `cancel`, `shutdown`
-(persists hive-brain history, exits 0).
+| Supervisor input | Effect |
+|---|---|
+| `task` | Run the claimed `id` on `thread_id` with text, roster, `cli` profile and optional handoff |
+| `approval_reply` | Resolve the matching live CLI approval |
+| `steer` | Validate request, current task and thread, then ask the native session to accept guidance |
+| `cancel` | Interrupt the active turn |
+| `shutdown` | Close native resources and stop |
+| Tool responses | Complete pending message, trigger, routine, vault and share requests |
 
-hive-agent stdout events and the channel op the worker maps them to:
+| Supervisor event | Channel operation |
+|---|---|
+| `ready` / `error` / `status` | `agent_status` with capabilities or safe startup error |
+| `ack` | `task_ack` |
+| `delta` / `progress` | `task_delta` / `task_progress` |
+| `attachment` | `task_attachment` after promoting staged files |
+| `steer_result` | `steer_result` |
+| `message` | `task_result` with final body, error and remaining attachments |
+| `background_state` / `background_done` | Managed job counts and completion nudge in the source thread |
 
-| ev | mapped op |
-|----|-----------|
-| `ready` | `agent_status` state=ready |
-| `delta` {task,text} | `task_delta` |
-| `progress` {task,kind,tool,detail} | `task_progress` → live activity timestamps, LLM/tool phase and repeated-tool diagnostics; no tool arguments or output payloads |
-| `message` {task,thread_id,body,error} | `task_result` |
-| `background_done` {process_id,task,thread_id,command,exit_code,stdout,stderr} | `background_done` → targeted system nudge and normal agent turn in the originating thread |
-| `send_agent_message` {target,text} | `agent_msg` |
-| `status` {state,error} | `agent_status` |
-| anything else | `agent_log` |
+### Recovery and retries
 
-Failure semantics (Phase 65b): the worker tracks every `task` frame
-DELIVERED to the exec's stdin until its `message` answer arrives. If the
-exec exits with tasks still unanswered — crash or graceful stop alike —
-the worker synthesises error `message` events for them, so the hub closes
-those turns immediately instead of wedging until the watchdog grace
-(cancel unconfirmable, thread queue stranded; the 2026-09-25 PA wedge).
-Task frames still queued in `pending_` at `stop()` are failed the same
-way rather than dying silently with the process object, and frames whose
-stdin write fails (EPIPE) are requeued for the respawn flush instead of
-being dropped. Net rule: a dispatched task ALWAYS gets exactly one
-`task_result` — from the agent, or from the worker standing in for a
-dead one.
+The hub assigns a stable `cli-<UUID>` to all joined rows before dispatch.
+`TaskJournal` writes a private receipt under `~/.local/state/hive-worker/replies/`
+before the worker forwards new work. It keeps the running snapshot in memory,
+retains up to 8,192 bytes of public partial text, numbers deltas and caches
+completed results on disk until acknowledged.
+The hub requests `task_resume` on reconnect or a sequence gap. A snapshot
+restores public partial text and stage. A cached result closes the original
+rows using a stable reply ID. Acknowledgement removes the cached body.
+Startup prunes receipts older than seven days.
 
-## LLM configuration (hub-owned, injected per task)
+A dead supervisor or worker can leave the side effects uncertain. If the
+receipt cannot establish an outcome, inspect `error_code` and workspace
+state before manually retrying. Never resend the prompt as recovery.
+A rejected or unconfirmed steer must also stay out of the normal queue.
+See [steering](api.md#steering) and [delivery semantics](design.md).
 
-The authoritative provider/model registry is the hub's
-`~/.local/share/hivemind/llm.db`. For every dispatch the hub resolves the
-agent's model (blank means hub default) and adds an `llm` object to the
-`task` frame. It contains provider, host, API key, chat endpoint, plugin,
-model/model_id, context and temperature metadata, plus the effective
-thinking level. The worker forwards the task to hive-agent over stdio;
-hive-agent upserts/applies the configuration before running the turn with
-`explicit_model_wins`, so local settings cannot shadow it.
+## Credentials and tool bridge
 
-This is a credential-bearing control-plane path. Use authenticated `wss://`
-for off-host workers, preserve the worker's `llm.api_key` diagnostic
-redaction, and never dump unredacted task frames. The worker does not need
-to persist the current registry. Legacy `models.json`/`secrets.json` files
-may remain on old rigs as inert historical data; do not print their secret
-values or treat them as authoritative.
+The worker forwards `usage` and `approval` events as `task_usage` and
+`task_approval` for the owning turn. They do not advance the text sequence.
+An empty approval detail clears the pending action.
 
-### Removed legacy registry relay
+Provision the CLI account in the container or host account. Keep
+authenticated TLS off-host. Redact credentials and
+never dump task frames, spawn environments or session data.
 
-Older hub/worker pairs exposed worker-local registry management through
-`model_ctl`/`model_result` and `/api/workers/:name/models|secrets`. The
-current worker has no such handler, and the dead hub waiter/catalog code
-has been removed. Legacy hello catalog fields remain harmless ignored
-input for older peers. Current model administration uses `/api/providers`,
-`/api/models`, and `/api/models/default`; existing on-disk files are not
-deleted automatically.
-
-## Agent system-prompt boundaries
-
-The HiveMind host appends a runtime-configuration and autonomy section to
-every agent role. Provider/model selection and credentials are hub-owned:
-the agent must not try to alter them through hub APIs, local settings or
-task data. Ordinary assigned work remains autonomous; agents must not
-invent human approval pop-ups or confirmation rituals. The prompt also
-prohibits destructive/system-damaging shell commands and bypass attempts.
-These are behavioral instructions, not a claim that `BashTool` currently
-implements a dangerous-command denylist.
-
-Thread etiquette permits a short specific acknowledgment when useful, but
-not closing/housekeeping narration. This matches the library's mandatory
-reply-discipline section and avoids courtesy-ack loops.
+The static external-content and secrets policy is mandatory. Hub vault
+grants are separate from model authentication. CLI child processes do
+not inherit `HIVE_SECRET_*` grants. The browser helper receives only
+the requested field. See [CLI tools](cli-agents.md#messages-tools-and-credentials).
 
 ## MCP
 
-MCP server specs arrive in `agent_spawn` (`mcp_servers`) and are seeded
-into the agent's hive-agent.db by hive-agent at startup; hive-agent spawns
-them as local child processes inside the container. No tunnels.
+The native CLI launches `hive-agent --desktop-mcp` as a local stdio relay.
+A private Unix socket connects it to the supervisor. Tool discovery can
+run while idle. Calls require an active turn. The supervisor registers
+roster MCP specs from `agent_spawn.mcp_servers` and agent-managed servers
+inside the runtime. Keep local registrations separate from hub-owned rows.
+See [MCP self-service](containers.md#mcp-self-service-phase-71).
 
 ### Blender MCP (:gpu image, verified 2026-09-07)
 
 Official `projects.blender.org/lab/blender_mcp` (both halves from one
-snapshot). Chain: hive-brain spawns the `blender-mcp` stdio bridge → bridge
+snapshot). Chain: hive-agent spawns the `blender-mcp` stdio bridge → bridge
 connects to the addon's TCP socket on localhost:9876 → requests execute
 inside Blender. Gotchas:
 
@@ -397,7 +384,7 @@ inside Blender. Gotchas:
   :gpu CMD) runs it at container start.
 - Background mode is synchronous-only (no deferred responses; that needs
   the UI event loop on the Xvfb desktop).
-- Tools are namespaced `mcp__blender__*` in hive-brain and do NOT appear in
+- Tools are namespaced `mcp__blender__*` in hive-agent and do NOT appear in
   the agent's static prompt tool list — agents must be told the exact
   names in their system prompt (Forge's prompt documents this).
 - Executed code: `bpy` is NOT pre-imported; return data via the `result`
@@ -449,9 +436,9 @@ a separate phase-2 decision.
 - Agent artifacts stay on the worker until someone asks for them.
 - **Agent → chat attachments** (Phase 35): the agent's `attach_file`
   tool copies a workspace file into
-  `/workspace/attachments/<thread_id>/outgoing/`; at turn end the worker
+  `/workspace/attachments/<thread_id>/outgoing/`; on attachment events and at turn end the worker
   moves those into the canonical `attachments/<thread_id>/` dir and
-  attaches records to `task_result`. The hub injects the worker name
+  reports records via `task_attachment` or `task_result`. The hub injects the worker name
   into each record; clients download with
   `GET /api/files/download?path=…&worker=<name>`.
 

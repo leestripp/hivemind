@@ -12,8 +12,6 @@
  * AgentStore — SQLite persistence for the agent roster (HiveMind 2.0).
  *
  * A RosterAgent is a persistent, named teammate (see Plan.md Phase 1).
- * Runtime state (hive-brain messages/memory) lives on disk under
- * ~/.local/share/hivemind/agents/<id>/ — this DB row is the registry.
  *
  * Thread-safety: same pattern as GraphStore — fresh connection per op.
  * DB file: ~/.local/share/hivemind/agents.db (created on first access).
@@ -22,7 +20,6 @@ struct RosterAgent {
     std::string id;
     std::string name;           // unique, daedalus-compatible agent name
     std::string role;           // persona / job description ("" = general)
-    std::string model;          // hive-brain SettingsStore model name ("" = store default)
     std::string workspace_mode; // "shared" (company /workspace) — containers land in Phase 2
     std::string container_id;   // "" until Phase 2
     std::string avatar;         // dept avatar name e.g. "engineering-female"; "" = auto (name hash)
@@ -31,9 +28,6 @@ struct RosterAgent {
     std::string type;           // Phase 35: "" = standard, "gpu" = GPU workhorse (image+devices chosen by the worker)
     std::string memory;         // Phase 69: podman size string ("4g", "1536m"); "" = worker default (4g)
     double cpus = 0;            // Phase 69: CPU cap; 0 = worker default (2)
-    // 2026-10-01: thinking-level override (none|low|high|max);
-    // "" = inherit from the model's own thinking_level.
-    std::string thinking_level;
     // Phase 72 (2026-10-12): host agent — runs bare-metal on the worker as
     // user hivex-<name> with passwordless sudo. Worker opt-in and runtime
     // selection are configuration, not per-command permission prompts.
@@ -42,6 +36,7 @@ struct RosterAgent {
     hivemind::HostTcpPorts host_tcp_ports;
     std::string created_at;
     std::string updated_at;
+    nlohmann::json cli = nlohmann::json::object();  // archived unconfigured rows cannot run
 };
 
 /// Phase 40 task-frame roster (the company directory the agent's
@@ -64,27 +59,25 @@ public:
     /// hive-worker name (Phase 30). Empty string is stored as "local".
     RosterAgent create_agent(const std::string& name,
                              const std::string& role = "",
-                             const std::string& model = "",
                              const std::string& workspace_mode = "shared",
                              const std::string& avatar = "",
                              const std::string& worker = "",
                              const std::string& type = "",   // Phase 35: "gpu" = workhorse
                              const std::string& memory = "", // Phase 69: "" = worker default
                              double cpus = 0,                 // Phase 69: 0 = worker default
-                             const std::string& thinking_level = "", // 2026-10-01
                              bool host_agent = false,       // Phase 72
-                             hivemind::HostTcpPorts host_tcp_ports = {});
+                             hivemind::HostTcpPorts host_tcp_ports = {},
+                             nlohmann::json cli = {{"engine", "codex"}});
 
     std::optional<RosterAgent> get_agent(const std::string& id);
     std::optional<RosterAgent> get_agent_by_name(const std::string& name);
     std::vector<RosterAgent> list_agents();
 
-    /// Update role/model/name/workspace_mode. Throws std::invalid_argument
+    /// Update role/name/workspace_mode. Throws std::invalid_argument
     /// if the agent does not exist or the new name clashes.
     RosterAgent update_agent(const std::string& id,
                              const std::string& name,
                              const std::string& role,
-                             const std::string& model,
                              const std::string& workspace_mode,
                              const std::string& avatar = "",
                              const std::string& worker = "",   // "" = keep current
@@ -92,9 +85,9 @@ public:
                              const std::string& type = "",       // "" = keep, "default" = clear (Phase 35)
                              const std::string& memory = "",     // "" = keep, "default" = clear (Phase 69)
                              double cpus = -1,                    // -1 = keep, 0 = worker default (Phase 69)
-                             const std::string& thinking_level = "", // "" = keep, "default" = clear
                              int host_agent = -1,               // Phase 72: -1 = keep, 0/1 = set
-                             std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt);
+                             std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt,
+                             std::optional<nlohmann::json> cli = std::nullopt);
 
     /// Delete the roster row (on-disk agent dir is left untouched).
     bool delete_agent(const std::string& id);

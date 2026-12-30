@@ -1,12 +1,13 @@
 # hive-client UiApi — embedded REST test surface
 
-Phase 11.5 (2026-08-23). hive-client embeds an OmniNet HTTP server so the
-GTK UI can be inspected and driven end-to-end from scripts, tests, and
-agents — no display interaction required.
+The embedded OmniNet server drives the local GTK client for tests.
+It runs independently of the authenticated [hub API](api.md). Keep it on
+loopback and use an isolated client profile and disposable hub for tests.
+Actions can post messages, upload local files and delete threads.
 
-**All action endpoints marshal onto the GTK main loop and drive the exact
-same code paths as the window's buttons.** There is no parallel "test
-mode" logic; if it works through the API, it works in the UI.
+`/ui/action/send` follows the queued Send path. There is no local Steer
+action. Exercise Steer through the [composer](client.md#conversation-and-composer-reliability)
+or the hub's [activity and steer endpoints](api.md#steering).
 
 ## Binding & configuration
 
@@ -31,16 +32,16 @@ Liveness probe.
 ```
 
 ### GET /ui/state
-What the window currently shows/knows (GTK-thread snapshot).
+Example fields from a GTK-thread snapshot. The full response includes additional voice and composer state.
 
 ```json
 {
   "connected": true,
   "current_thread": "cf0b48a8-…",
   "busy": false,
-  "status": "Connected — 1 agents, 2 threads",
-  "agents":  [ { "id": "…", "name": "Bob", … } ],
-  "threads": [ { "id": "…", "title": "…", "kind": "dm", … } ],
+  "status": "Connected",
+  "agents":  [ { "id": "…", "name": "Bob" } ],
+  "threads": [ { "id": "…", "title": "…", "kind": "dm" } ],
   "rendered_count": 4,
   "upload_in_flight": false,
   "upload_preparing": false,
@@ -73,7 +74,7 @@ The bubbles actually rendered in the chat view, in order.
 ```
 
 ### POST /ui/action/new-thread
-Body: `{"title": "…", "agent_ids": ["<agent-id>", …]}` → `201` thread JSON.
+Body: `{"title": "…", "agent_ids": ["<agent-id>"]}` → `201` thread JSON.
 
 Same path as the "+ Thread" dialog's Create button. Always creates a new
 thread (never DM-deduped — see below).
@@ -115,6 +116,15 @@ Same as the Send button: fills the composer entry and fires `on_send()`
 (posts to the selected thread, async agent turns). `400` if no thread is
 selected or body empty.
 
+### Additional desktop actions
+
+| POST endpoint | Body and behavior |
+|---|---|
+| `/ui/action/open-dialog` | `{"name":"volume"}` opens the volume controls. |
+| `/ui/action/connect` | `{"server":"<origin>","key":"<test-key>"}` runs the connection probe and reports `ok`. |
+| `/ui/action/attach` | `{"path":"/absolute/file"}` starts an upload. Empty path opens the file chooser. |
+| `/ui/action/download-attachment` | `{"name":"report.txt"}` downloads a selected-thread attachment to the client cache. |
+
 ### POST /ui/action/play-attachment
 Body: `{"name": "<attachment filename>"}` → `{"activated": "<name>"}` or
 `404`. Finds the named inline video's red play button and activates it on
@@ -134,9 +144,9 @@ speaker button. `cmake --build build --target check-master-volume-ui` runs
 the isolated live-GTK regression.
 
 ### POST /ui/action/stop
-→ `{"cancel_requested": true}`. Same as the Stop button: `POST
-/api/threads/:id/cancel` on the selected thread (cancels live agent turns
-server-side). `400` if no thread selected.
+Requests thread-level cancellation through `POST /api/threads/:id/cancel`.
+Check the JSON body for `cancel_requested: true` or an `error` if no
+thread is selected. The desktop roster also has per-agent controls.
 
 ### POST /ui/action/close
 → `{"closing": true}`. Closes the main window through GTK's real close path,
@@ -159,7 +169,7 @@ Clears the view if the deleted thread was selected; refreshes the list.
 Xvfb :99 -screen 0 1280x800x24 &
 DISPLAY=:99 xdpyinfo >/dev/null || exit 1
 
-# 2. Launch (single-instance app — kill any running hive-client first)
+# 2. Launch in an isolated session with a disposable test profile
 setsid dbus-run-session -- env GDK_BACKEND=x11 DISPLAY=:99 \
     ./build/hive-client/hive-client &
 
@@ -177,12 +187,9 @@ curl -s http://127.0.0.1:8481/ui/messages    # poll until the reply renders
 
 - **`json{vec}` double-wraps** — nlohmann brace-init on a vector makes
   `[[...]]`. Use `json(vec)`. `/ui/messages` had this bug.
-- **`pkill  hive-client` kills your own launcher shell** (its cmdline
-  contains the string). Use `pkill -x hive-client`.
-- **`GDK_BACKEND=x11` is required under Xvfb** — the shell environment
-  forces wayland.
-- **GApplication is single-instance** — a stale running client means your
-  new launch exits immediately; always `pkill -x hive-client` first.
+- Set `GDK_BACKEND=x11` under Xvfb. The Wayland backend requires a compositor.
+- GTK uses a single instance per session. Run in an isolated test session
+  and use `POST /ui/action/close` to finish the test.
 - **DM dedup is caller-scoped**: server-side `POST /api/threads` reuses an
   existing 1:1 thread only when the request has `"reuse_dm": true`
   (sent by the roster click, NOT by New Thread or this API's new-thread).
@@ -190,8 +197,4 @@ curl -s http://127.0.0.1:8481/ui/messages    # poll until the reply renders
 (The `/ui/action/theme` endpoint was removed in Phase 37 — the client
 now follows the GNOME system style and has no in-app toggle.)
 
-## Note
-
-The UiApi drives the local client UI for headless
-tests (xvfb). The client's SERVER-side API surface also keeps its v1
-shape (threads/messages/roster); only the hub's internals changed.
+`GET /ui/state` includes `usage_bar`, the plain text of the desktop usage strip.

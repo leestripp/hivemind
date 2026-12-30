@@ -53,6 +53,7 @@ VoiceView::VoiceView(BaseObjectType* cobject,
     status_ = builder->get_widget<Gtk::Label>("statusText");
     chimpflowStatus_ = builder->get_widget<Gtk::Label>("chimpflowStatus");
     talk_ = builder->get_widget<Gtk::Button>("talkButton");
+    steer_ = builder->get_widget<Gtk::Button>("steerButton");
     cancel_ = builder->get_widget<Gtk::Button>("cancelButton");
     back_ = builder->get_widget<Gtk::Button>("backButton");
     if (back_)
@@ -120,6 +121,18 @@ VoiceView::VoiceView(BaseObjectType* cobject,
         talk_->set_sensitive(false);
         talk_->signal_clicked().connect([this] { toggleTalk(); });
     }
+    if (steer_) steer_->signal_clicked().connect([this] {
+        if (steer_target_.empty() || stopping_ ||
+            (phase_ != Phase::Thinking && phase_ != Phase::Streaming)) return;
+        tts_->stop();
+        ++turnGen_;
+        stopSpeakAnimator();
+        recording_target_ = steer_target_;
+        steer_->set_visible(false);
+        maybeStartListening();
+        talk_->set_sensitive(true);
+        talk_->set_label("STEER");
+    });
     if (cancel_) {
         cancel_->set_visible(false);
         cancel_->signal_clicked().connect([this] { cancelCurrent(); });
@@ -149,7 +162,7 @@ VoiceView::~VoiceView() {
         uiQueue_.clear();
     }
     stopSpeakAnimator();
-    inboxConn_.disconnect();
+    conversationConn_.disconnect();
     pollConn_.disconnect();
     audioDrainConn_.disconnect();
     healthConn_.disconnect();
@@ -309,7 +322,7 @@ void VoiceView::openThread() {
             try { api_->markRead(thread_id_); } catch (...) {}
             toUi([this] {
                 toIdle("Tap TALK and speak");
-                scheduleInboxWatch(kIdlePollMs);
+                scheduleConversationWatch(kIdlePollMs);
             });
         } catch (const std::exception& e) {
             toUi([this, msg = std::string{e.what()}] {
@@ -339,6 +352,9 @@ void VoiceView::openThread() {
 
 void VoiceView::toIdle(const std::string& message) {
     ++turnGen_;
+    recording_target_.clear();
+    steer_target_.clear();
+    if (steer_) steer_->set_visible(false);
     stopping_ = false;
     queuedBehindStop_ = false;
     phase_ = Phase::Idle;
@@ -402,8 +418,8 @@ void VoiceView::sendTranscript() {
     lastProgressMs_ = nowMs();
     lastPartialLen_ = 0;
     netFailSince_ = 0;
-    stt_->stop([this] {
-        toUi([this] {
+    stt_->stop([this, target = recording_target_] {
+        toUi([this, target] {
             if (phase_ != Phase::Thinking) return;  // cancelled meanwhile
             const std::string text = trimStr(stt_->transcript());
             if (text.empty()) {
@@ -411,12 +427,12 @@ void VoiceView::sendTranscript() {
                 return;
             }
             if (status_) status_->set_label("Sending…");
-            post([this, text] { postTranscript(text); });
+            post([this, text, target] { postTranscript(text, target); });
         });
     });
 }
 
-void VoiceView::sendAndEnterWait(const std::string& text) {
+void VoiceView::sendAndEnterWait(const std::string& text, const std::string& target) {
     ThreadActivity preAct;
     bool havePre = false;
     try {
@@ -425,8 +441,8 @@ void VoiceView::sendAndEnterWait(const std::string& text) {
     } catch (...) {}
     const bool agentBusy = haveSharedAgentBusy_ && sharedAgentBusy_;
     const bool queuedBehindStop = havePre && preAct.cancelling;
-    const bool queued = queuedBehindStop || agentBusy;
-    api_->postMessage(thread_id_, text, "voice");
+    const bool queued = target.empty() && (queuedBehindStop || agentBusy);
+    api_->postMessage(thread_id_, text, "voice", target);
     toUi([this, queued, queuedBehindStop] {
         if (phase_ != Phase::Thinking) return;
         // Only a cancelling DM needs the special dead-zone wait below.
@@ -443,7 +459,7 @@ void VoiceView::sendAndEnterWait(const std::string& text) {
     });
 }
 
-void VoiceView::postTranscript(const std::string& text) {
+void VoiceView::postTranscript(const std::string& text, const std::string& target) {
     // STT input is ONE user message. Only outbound TTS is sentence-split.
     const std::string cleaned = sanitizeSttTranscript(text);
     if (cleaned.empty()) {
@@ -451,9 +467,9 @@ void VoiceView::postTranscript(const std::string& text) {
         return;
     }
     try {
-        sendAndEnterWait(cleaned);
+        sendAndEnterWait(cleaned, target);
     } catch (const std::exception& e) {
-        if (reresolveIfThreadGone(e)) {
+        if (target.empty() && reresolveIfThreadGone(e)) {
             try {
                 sendAndEnterWait(cleaned);
                 return;
@@ -580,7 +596,7 @@ void VoiceView::interruptAndTalk() {
 }
 
 void VoiceView::cancelCurrent() {
-    // Stop means STOP: queued inbox notes must not start playing the
+    // Stop means STOP: queued conversation notes must not start playing the
     // moment the cancel lands.
     pendingSpeech_.clear();
     switch (phase_) {
@@ -703,11 +719,11 @@ std::string VoiceView::voiceNameFor(const std::string& senderId) const {
 
 // -- ticks -------------------------------------------------------------------
 
-void VoiceView::scheduleInboxWatch(int ms) {
-    inboxConn_.disconnect();
-    inboxConn_ = Glib::signal_timeout().connect(
+void VoiceView::scheduleConversationWatch(int ms) {
+    conversationConn_.disconnect();
+    conversationConn_ = Glib::signal_timeout().connect(
         [this] {
-            inboxWatchTick();
+            conversationWatchTick();
             return false;
         },
         ms);
@@ -763,9 +779,9 @@ void VoiceView::audioDrainWatchTick() {
     scheduleAudioDrainWatch();
 }
 
-void VoiceView::inboxWatchTick() {
+void VoiceView::conversationWatchTick() {
     if (phase_ != Phase::Idle) {
-        scheduleInboxWatch(kIdlePollMs);
+        scheduleConversationWatch(kIdlePollMs);
         return;
     }
     post([this] {
@@ -797,9 +813,7 @@ void VoiceView::inboxWatchTick() {
                 act = api_->activity(thread_id_);
                 haveAct = true;
             } catch (...) {}
-            // Deliberately no You/inbox narration: completion notes there
-            // duplicate what the agent's DM narration already spoke. The
-            // inbox is left unread for the text UIs. (lee, 2026-10-25)
+            // Advance the read mark only for the DM we actually narrated.
             try { if (dmConsumed) api_->markRead(thread_id_); } catch (...) {}
         } catch (const std::exception& e) {
             if (!reresolveIfThreadGone(e)) {
@@ -813,7 +827,7 @@ void VoiceView::inboxWatchTick() {
                          act.partial.size() > narrationGiveUpLen_)
                     startIdleNarration();
             }
-            scheduleInboxWatch(kIdlePollMs);
+            scheduleConversationWatch(kIdlePollMs);
         });
     });
 }
@@ -859,6 +873,10 @@ void VoiceView::pollTick() {
             const bool grew = appended || act.partial.size() > lastPartialLen_;
             if (!act.partial.empty()) lastPartialLen_ = act.partial.size();
             toUi([this, act, agentBusy, haveAgentBusy, gen, grew] {
+                if (gen == turnGen_ && (phase_ == Phase::Thinking || phase_ == Phase::Streaming)) {
+                    steer_target_ = act.steer_task;
+                    if (steer_) steer_->set_visible(!steer_target_.empty() && !stopping_);
+                }
                 handleTick(act.busy, agentBusy, haveAgentBusy, act.error,
                            act.partial, act.cancelling, gen, grew);
             });
@@ -1090,7 +1108,7 @@ void VoiceView::debugSay(const std::string& text) {
     lastProgressMs_ = nowMs();
     lastPartialLen_ = 0;
     netFailSince_ = 0;
-    post([this, text] { postTranscript(text); });
+    post([this, text] { postTranscript(text, ""); });
 }
 
 void VoiceView::debugSetSphere(SphereState state, float level) {

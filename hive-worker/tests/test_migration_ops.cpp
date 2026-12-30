@@ -1,8 +1,3 @@
-// =============================================================================
-// test_migration_ops — Phase 73: worker-side migration staging round-trip
-// WITHOUT podman/tar mocks where possible (real tar+tar is exercised —
-// the dev box has GNU tar with zstd). Fleet interactions are injected.
-// =============================================================================
 
 #include "migration_ops.h"
 
@@ -48,11 +43,6 @@ json last_of(const std::vector<json>& v, const std::string& op) {
 }  // namespace
 
 int main() {
-    // Archive round-trips shell out to `tar --zstd`; hosts without the
-    // zstd CLI cannot run this test (CTest reports rc 77 as a skip).
-    if (std::system("command -v zstd >/dev/null 2>&1") != 0)
-        return 77;
-
     // ── base64 round-trip incl. binary bytes ───────────────────────────
     const std::string bin = [] {
         std::string s;
@@ -102,40 +92,53 @@ int main() {
     }
     assert(any_last);
     assert(!last_of(dst_frames, "agent_data_done").empty());
-    assert(fs::file_size(dst / "migrations" / job / "import.tar.zst") ==
+    assert(fs::file_size(dst / "migrations" / job / "import.json") ==
            fs::file_size(arc));
 
     // ── import on the target (container kind) ──────────────────────────
-    hwfleet::AgentSpec spawned;
-    bool spawned_called = false;
-    dst_ctx.hooks.spawn_agent = [&](const hwfleet::AgentSpec& sp) {
-        spawned = sp; spawned_called = true;
-    };
     hwmigration::run_op({{"op", "agent_import"}, {"job_id", job},
                          {"agent_id", "aid-buzz"}, {"name", "Buzz"},
                          {"target_type", "container"},
-                         {"model", "kimi-k2.5"}, {"memory", "2g"}},
+                         {"cli",{{"engine","kimi"}}}, {"memory", "2g"}},
                         dst_ctx);
-    assert(spawned_called && spawned.id == "aid-buzz" &&
-           spawned.name == "Buzz" && !spawned.host_agent);
-    assert(fs::exists(dst / ".hive-agent" / "Buzz" / "state.json"));
-    assert(fs::exists(dst / ".hive-agent" / "Buzz" / "memory.md"));
     assert(!last_of(dst_frames, "agent_import_done").empty());
     // target staging pruned after import
     assert(!fs::exists(dst / "migrations" / job));
 
-    // ── cleanup on the source: state dir + staging gone ────────────────
-    bool removed = false;
-    src_ctx.hooks.remove_agent = [&](const std::string& id) {
-        assert(id == "aid-buzz"); removed = true;
-        fs::remove_all(src / ".hive-agent" / "Buzz");
-    };
-    src_ctx.hooks.host_user_of = [](const std::string&) { return ""; };
+    // CLI agents export only explicit notes. Private credentials, logs,
+    // databases and transcripts must stay on the originating machine.
+    auto home=src/".hive-agent/Buzz";
+    fs::create_directories(home/"memory");
+    std::ofstream(home/"memory/memory.json")<<R"({"preferences":["portable"]})";
+    std::ofstream(home/"hive-agent.db")<<"synthetic-private";
+    const std::string portable="job-cli";
+    src_frames.clear();
+    dst_frames.clear();
+    hwmigration::run_op({{"op","agent_export"},{"job_id",portable},
+                         {"agent_id","aid-buzz"},{"name","Buzz"}},src_ctx);
+    assert(!last_of(src_frames,"agent_export_ready").empty());
+    hwmigration::run_op({{"op","agent_data_begin"},{"job_id",portable}},src_ctx);
+    for(auto& event:src_frames){
+        if(event.at("op")!="agent_data_chunk")continue;
+        auto bytes=hwmigration::b64_decode(event.at("data_b64"));
+        assert(bytes.find("synthetic-private")==std::string::npos);
+        assert(bytes.find("portable")!=std::string::npos);
+        hwmigration::run_op(event,dst_ctx);
+    }
+    hwmigration::run_op({{"op","agent_import"},{"job_id",portable},{"agent_id","aid-buzz"},
+                         {"name","Buzz"},{"cli",{{"engine","codex"}}}},dst_ctx);
+    assert(!last_of(dst_frames,"agent_import_done").empty());
+    assert(fs::exists(dst/".hive-agent/Buzz/memory/memory.json"));
+    assert(!fs::exists(dst/".hive-agent/Buzz/hive-agent.db"));
+    hwmigration::run_op({{"op","agent_cleanup"},{"job_id",portable},
+                         {"agent_id","aid-buzz"},{"name","Buzz"}},src_ctx);
+    assert(fs::exists(home/"hive-agent.db"));
+
     src_frames.clear();
     hwmigration::run_op({{"op", "agent_cleanup"}, {"job_id", job},
                          {"agent_id", "aid-buzz"}, {"name", "Buzz"}},
                         src_ctx);
-    assert(removed && !fs::exists(src / ".hive-agent" / "Buzz"));
+    assert(fs::exists(src / ".hive-agent" / "Buzz"));
     assert(!fs::exists(src / "migrations" / job));
     assert(!last_of(src_frames, "agent_cleanup_done").empty());
 

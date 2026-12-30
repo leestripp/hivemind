@@ -1,19 +1,12 @@
 # hive-android — HiveMind Voice
 
-Voice-first Android client for the HiveMind hub. Pick an agent, get a
-Jarvis-style sphere that moves with the voice signal, talk to it, hear
-the reply.
+Select a teammate, speak or type in the same DM and review the reply
+there later. The app uses the [hub API](../docs/api.md) independently of
+the teammate's CLI engine. See the [Android guide](../docs/android.md).
 
-- **STT**: on-device whisper.cpp (ggml q8_0, NEON+dotprod): tiny.en
-  for live partials (5s sliding window, ~0.5s), base.en for the final
-  pass on SEND (~1s/9s audio). Both models are bundled for fully
-  offline dictation.
-  int8, ~70 MB bundled model) fed by our own AudioRecord capture —
-  NO endpointer, so silence never stops a recording: the user is the
-  only stop signal. No sessions, no throttling, no audio cues, works
-  fully offline. Kotlin API + native libs vendored from
-  [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.9.4
-  (Apache-2.0), fetched by `./fetch-deps.sh`.
+- **STT** uses on-device whisper.cpp. AudioRecord feeds tiny.en for live
+  partials and base.en for the final pass. Silence does not end recording.
+  The [dependency script](fetch-deps.sh) stages the native sources and models.
 - **TTS**: on-device Kokoro-82M (audio.cpp through JNI) is primary,
   synthesizing streamed sentence chunks to PCM/AudioTrack with per-agent
   voices. eSpeak-ng phonemization and its data are bundled with the app;
@@ -21,28 +14,33 @@ the reply.
   remains the fallback when the Kokoro model cannot load or an individual
   synthesis fails. This is fully on-device; the app does not call
   ChimpFlow over the network.
-- **Sphere**: OpenGL ES 2.0 point-cloud renderer in C++ (NDK,
-  `app/src/main/cpp/sphere_renderer.cpp`) — Fibonacci lattice displaced
-  by simplex noise; amplitude follows mic RMS while listening and a
-  synthetic envelope while the agent speaks. States: idle / listening /
-  thinking / speaking.
+- **Voice halo** — `app/src/main/cpp/sphere_renderer.cpp` connects Android
+  OpenGL ES 2.0 to [the shared renderer](../hive-common/include/hivemind/VoiceHalo.h).
+  The inner ring follows mic and playback levels. See [voice animation](../docs/android.md)
+  for state colours, timing and the system TTS fallback.
 - **Roster**: agents are grouped by their hive-worker; online workers
   sort first and expand, offline workers collapse to a greyed-out
   header (tap to peek — their agents are inert while the worker is down).
 - **Hub**: plain REST (same as hive-client) — `GET /api/agents`,
   `GET /api/workers` (online flags drive the grouping above),
   `POST /api/threads` (`reuse_dm:true` reopens the 1:1),
-  `POST/GET …/messages`, `GET …/activity`, `POST …/cancel`.
+  `POST/GET …/messages`, `GET …/activity`, `POST …/steer`, `POST …/cancel`.
   Auth: `Authorization: Bearer <key>` (mint one via the hub's
   `/api/keys` — `agent` scope is enough).
 
 ## Notification relay
 
-After notification access is granted, supported SMS/MMS and missed-call
-notifications are relayed to the configured agent. Persisted notification
-instance/content dedupe prevents repeated announcements across listener
-restarts. Delivery is at-most-once: a failed hub POST is dropped rather
-than retried, so this is not an exactly-once delivery guarantee.
+In Settings, turn on **Share notifications silently**, grant Android
+Notification Access and choose a recipient. The agent sees updates from
+other apps in its direct thread via `POST /api/notifications`. This can
+include sensitive content and existing notifications still in the shade.
+Selecting **(not shared)** disables delivery. Ongoing events, group
+summaries, empty notifications and HiveMind itself are excluded.
+
+The listener never speaks notification text. Agent state announcements
+and voice replies have independent controls. Successful deliveries are
+deduplicated using up to 120 saved fingerprints. A failed delivery may
+retry if Android presents the notification again.
 
 ## Per-agent voices
 
@@ -55,13 +53,8 @@ every agent can sound different. Sampling sets the voice, then speaks
 after a 250 ms beat: setVoice() races an immediately-queued speak()
 and the engine can drop the utterance silently.
 
-Voices follow the SENDER for state announcements and Inbox playback:
-a message from Honey is read in Honey's configured voice, not whichever
-agent's voice session was open previously. An inbox sender with no
-configured voice uses the engine default. DM replies and system notices
-use the session agent's voice. The app clears the hub's persisted unread
-mark (`POST /api/threads/:id/read`) for messages it speaks, and opening
-the Inbox clears that thread's unread mark on desktop/web too.
+State announcements use the sender's configured voice. Replies stay in
+the originating conversation. Read marks are shared across clients.
 
 ## Speech loudness and volume
 
@@ -105,34 +98,27 @@ IDLE ──tap TALK──▶ LISTENING ──tap SEND──▶ THINKING ──fi
   (send it) or ✕ (discard it). Live transcript tail in the status line.
 - THINKING → STREAMING: the hub's live turn partial (same task_delta
   stream the desktop client's live chunks come from) is sentence-chunked
-  and queued to TextToSpeech every 700 ms, so the agent starts speaking
+  and queued for speech every 700 ms, so the agent starts speaking
   from its first sentence; the remainder is flushed at turn end.
-- Every message carries a voice-style instruction (plain flowing prose,
-  no markdown/lists/code/links — it is read aloud); replies pass a
+- The hub adds a spoken-reply hint to voice input. Replies pass a
   speech sanitizer (SpeechText.forSpeech) as a safety net before TTS.
 - STREAMING: big button = interrupt — cuts the reply, cancels the turn,
   and drops straight back into recording; ✕ stops to idle.
 - The voice screen holds FLAG_KEEP_SCREEN_ON for the whole session, so
   the phone can't lock mid-rant, mid-think, or mid-reply.
-- INBOX: the bottom icon-and-label Agents / Inbox bar opens the hub's User Inbox
-  (thread "user"). The latest 300 messages render newest-first with
-  sender avatar/name, local timestamp, body, and attachment names; the
-  screen refreshes every 5 seconds and clears the persisted unread mark.
-  Tap a message to hear it in that sender's configured voice, streamed
-  sentence-by-sentence so the first sentence plays while later ones
-  synthesize; tap another message to switch, or use ■ to stop. The Inbox is deliberately not
-  auto-narrated during voice sessions (DM narration already covers the
-  agent's reply); it remains available for on-demand reading and speech.
+- **Steer** in text chat sends guidance to the current eligible task.
+  In voice mode, tap **Steer**, record, then submit with the main button.
+  **Send** queues a new message. Accepted guidance and replies stay in the
+  DM. Check the thread before retrying a timeout. [API details](../docs/api.md#steering)
 
 ## Build
 
-Requires JDK 21 (AGP), Android SDK platform 35 + NDK (side-by-side).
-On this rig both live in `~/Android/Sdk`; JDK 21 at
-`/usr/lib/jvm/java-21-openjdk-amd64`.
+The deployment build used JDK 17, Android SDK platform 35 and NDK
+`27.0.12077973` (side-by-side). On this rig the SDK is in `~/Android/Sdk`.
 
 ```bash
 ./fetch-deps.sh   # one-time: whisper.cpp/audio.cpp sources + on-device models
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export ANDROID_HOME=~/Android/Sdk
 ./gradlew assembleDebug
 # → app/build/outputs/apk/debug/app-debug.apk  (~114 MB)
@@ -146,9 +132,9 @@ ABIs: `arm64-v8a` (phones), `x86_64` (emulator/Waydroid).
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-First launch opens Settings: Hub URL (default `https://leestrippai.com`,
-a LAN `http://<ip>:8421` works too) + API key. Grant the microphone
-permission when prompted.
+Enter your HTTPS hub origin and API key in Settings. Grant microphone
+permission for voice input. Use a reachable proxy for an off-device hub.
+The server's default bind address is loopback.
 
 ## Notes / caveats
 

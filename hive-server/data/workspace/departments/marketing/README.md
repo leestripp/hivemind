@@ -1,10 +1,9 @@
 # Marketing
 
-Scope: content, campaigns, brand assets, social, research.
+Organize campaigns, brand assets, content and research.
 
-Agents here: *(add as roster grows)*
+- Give each campaign a directory and a README with goals, channels and status.
+- Keep Markdown drafts next to an `assets/` directory. Use ISO dates in filenames.
+- Attach the requested deliverable to the originating thread.
 
-Conventions:
-- Campaigns get their own subfolder with a README.md (goal, channels, status).
-- Drafts as markdown; final assets in an `assets/` subfolder.
-- Dates in ISO form in filenames (`2026-08-24-launch-post.md`).
+[Workspace map](../../index.md)

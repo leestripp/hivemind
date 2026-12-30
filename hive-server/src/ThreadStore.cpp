@@ -225,6 +225,31 @@ void ThreadStore::ensure_schema() {
                          " TEXT NOT NULL DEFAULT ''");
         }
     }
+    // Retire the old singleton atomically. Keep pre-upgrade messages for
+    // offline recovery only. No active query or client can address them.
+    try {
+        exec_sql(db, "BEGIN IMMEDIATE");
+        sqlite3_stmt* old = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM threads WHERE id='user' OR kind='user' LIMIT 1",
+                               -1, &old, nullptr) != SQLITE_OK)
+            throw std::runtime_error("checking retired threads failed");
+        const bool migrate = sqlite3_step(old) == SQLITE_ROW;
+        sqlite3_finalize(old);
+        if (migrate) {
+            exec_sql(db,
+                "CREATE TEMP TABLE retired AS SELECT id FROM threads WHERE id='user' OR kind='user';"
+                "CREATE TABLE IF NOT EXISTS retired_messages AS SELECT * FROM messages WHERE 0;"
+                "INSERT INTO retired_messages SELECT * FROM messages WHERE thread_id IN (SELECT id FROM retired);"
+                "DELETE FROM messages WHERE thread_id IN (SELECT id FROM retired);"
+                "DELETE FROM thread_participants WHERE thread_id IN (SELECT id FROM retired);"
+                "DELETE FROM thread_group_members WHERE thread_id IN (SELECT id FROM retired);"
+                "DELETE FROM threads WHERE id IN (SELECT id FROM retired)");
+        }
+        exec_sql(db, "COMMIT");
+    } catch (...) {
+        sqlite3_close(db);
+        throw;
+    }
     sqlite3_close(db);
 }
 
@@ -583,38 +608,13 @@ std::optional<Thread> ThreadStore::find_dm(const std::string& agent_id) {
     return canonical;
 }
 
-Thread ThreadStore::ensure_user_thread() {
-    if (auto t = get_thread(kUserThreadId)) return *t;
-    Thread t;
-    t.id = kUserThreadId;
-    t.title = "You (inbox)";
-    t.kind = "user";
-    t.created_at = iso_now();
-    sqlite3* db = open_conn();
-    sqlite3_stmt* st = nullptr;
-    // INSERT OR IGNORE: two hubs racing boot (or a test re-open) must not throw.
-    if (sqlite3_prepare_v2(db,
-            "INSERT OR IGNORE INTO threads (id, title, kind, created_at)"
-            " VALUES (?,?,?,?)", -1, &st, nullptr) == SQLITE_OK) {
-        bind_text(st, 1, t.id);
-        bind_text(st, 2, t.title);
-        bind_text(st, 3, t.kind);
-        bind_text(st, 4, t.created_at);
-        sqlite3_step(st);
-        sqlite3_finalize(st);
-    }
-    sqlite3_close(db);
-    return t;
-}
-
 Thread ThreadStore::create_thread(const std::string& title,
                                   const std::string& kind,
                                   const std::vector<std::string>& agent_ids) {
     Thread t;
     t.id = uuid_v4();
     t.title = title;
-    t.kind = (kind == "user")                    ? "user"
-           : (kind == "group" || agent_ids.size() > 1) ? "group" : "dm";
+    t.kind = (kind == "group" || agent_ids.size() > 1) ? "group" : "dm";
     t.created_at = iso_now();
     t.agent_ids = agent_ids;
 
@@ -874,7 +874,6 @@ int ThreadStore::delete_messages_from_agent(const std::string& sender_id) {
 }
 
 bool ThreadStore::delete_thread(const std::string& id) {
-    if (is_user_thread(id)) return false;   // Phase 44: inbox is protected
     sqlite3* db = open_conn();
     exec_sql(db, "BEGIN");
     bool ok = false;
@@ -956,15 +955,19 @@ std::string ThreadStore::add_message(const std::string& thread_id,
                                      const std::string& sender_id,
                                      const std::string& body,
                                      const std::string& attachments_json,
-                                     const std::string& stats_json) {
-    std::string id = uuid_v4();
+                                     const std::string& stats_json,
+                                     const std::string& dispatch_id) {
+    if(thread_id=="user") throw std::invalid_argument("retired thread");
+    // A replay after the transcript commit and before delivery completion
+    // addresses the same message. Legacy callers still receive a fresh UUID.
+    std::string id = dispatch_id.empty() ? uuid_v4() : dispatch_id;
     std::string now = iso_now();
     sqlite3* db = open_conn();
     sqlite3_stmt* st = nullptr;
     const char* sql =
         "INSERT INTO messages (id, thread_id, sender_kind, sender_id, body,"
         "                     attachments_json, created_at, stats_json)"
-        " VALUES (?,?,?,?,?,?,?,?)";
+        " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING";
     if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
         std::string msg = sqlite3_errmsg(db);
         sqlite3_close(db);

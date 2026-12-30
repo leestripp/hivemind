@@ -1,12 +1,16 @@
 ---
 name: mcp-self-service
-description: "Install, register, enable, disable and remove MCP servers yourself inside your container (mcp_add/mcp_list/mcp_enable/mcp_disable/mcp_remove). Use when the user asks you to set up or remove an MCP server (e.g. comfy-mcp), when you need a capability no builtin tool covers, or when an MCP server misbehaves and needs reconnecting."
+description: "Install, register, enable, disable and remove MCP servers yourself in your HiveMind runtime (mcp_add/mcp_list/mcp_enable/mcp_disable/mcp_remove). Use when the user asks you to set up or remove an MCP server (e.g. comfy-mcp), when you need a capability no builtin tool covers, or when an MCP server misbehaves and needs reconnecting."
 ---
 
 # MCP Self-Service
 
-You manage your OWN MCP servers. No human, no hub API calls, no restart —
-the tools below take effect live and persist across container recreations.
+Use these tools for local MCP registrations in your own runtime. The
+supervisor persists them in the agent's settings database. Native CLIs reach them through
+HiveMind's local relay during a turn. A client may cache tool discovery.
+Check `mcp_list` before adding a second registration. If a connected tool is
+missing from the native catalog, report that a session refresh may be needed.
+Keep the active task running and reply in its source thread.
 
 ## The tools
 
@@ -24,9 +28,9 @@ the tools below take effect live and persist across container recreations.
 
 ## The loop (follow it in order)
 
-1. **Install** with the bash tool — the server must exist INSIDE your
-   container. Prefer `~/.local` or `/workspace` for installs (both
-   persist; image dirs do not):
+1. **Install** with the bash tool — install inside the agent runtime.
+   Prefer `~/.local` for per-agent installs. Resolve the shared workspace
+   from `HIVEMIND_WORKSPACE_ROOT` on a host agent. The examples use container paths:
    - python: `pip install --user <pkg>` or `uv tool install <pkg>`
    - node: `npm install -g <pkg>` (or `npx <pkg>` on demand)
    - source: `git clone … /workspace/<pkg> && build per its README`
@@ -40,7 +44,7 @@ the tools below take effect live and persist across container recreations.
 4. **Document**: if the server is genuinely useful, write a short skill
    to the workspace global skills dir (`/workspace/.agents/skills/<name>/SKILL.md`)
    so teammates on this rig can repeat the setup — include the exact
-   install command and the `mcp_add` arguments.
+   install command and sanitized `mcp_add` arguments. Omit all credentials.
 
 ## Worked example: comfy-mcp
 
@@ -49,13 +53,13 @@ the tools below take effect live and persist across container recreations.
 pip install --user comfy-mcp
 command -v comfy-mcp
 ```
-```json
+```text
 // 2. register (ComfyUI reachable at http://localhost:8188 from the container)
 mcp_add {"name": "comfy", "command": "comfy-mcp",
          "env": {"COMFYUI_URL": "http://localhost:8188"},
          "description": "ComfyUI image/video generation"}
 ```
-```json
+```text
 // 3. verify — list shows connected:true + tools; then one real call:
 mcp__comfy__<some_read_only_tool> {...}
 ```
@@ -67,9 +71,12 @@ mcp__comfy__<some_read_only_tool> {...}
 - **PATH**: stdio spawn uses your container PATH; if the binary is in
   `~/.local/bin` either use the absolute path in `command` or confirm
   `~/.local/bin` is on PATH (`echo $PATH`).
-- **Secrets** go in `env` — stored container-locally, redacted in
-  mcp_list, never sent to the hub. Do not put secrets in `args`
-  (they'd be visible in mcp_list).
+- **Secrets** — never put credential values in chat, tool arguments,
+  shared skills or scripts. Use an approved credential integration or
+  have the operator provision the runtime. Redaction in `mcp_list` does
+  not remove values from native tool histories.
+- **Host loopback** — a container needs an explicit `host_tcp_ports` grant
+  to reach a service listening on the worker's loopback address.
 - **Don't fight the roster**: an origin=hub server you dislike stays —
   ask the user. Yours are origin=local.
 - **Verify before trusting**: a server that connects can still have

@@ -1,96 +1,58 @@
-# /workspace — the company shared drive (per worker)
+# Worker workspace
 
-Every agent container **on a given worker** mounts that worker's shared
-workspace at `/workspace` (read-write). It is the company drive: agents
-collaborate through files here, not memory. The **live map** is
-`/workspace/index.md` on each worker — agents should read it first; this
-document is the versioned spec that map is generated/maintained from.
+Each worker owns a drive under `~/.local/share/hive-worker/workspace/`.
+Containers on that worker mount it read-write at `/workspace`. Host agents
+use the configured host path. The supervisor starts the CLI in this directory.
+A CLI session can span multiple chat threads. The hub routes a reply by
+its original task and thread even if the client closes.
 
-## Per-worker, never synced
+## Which files go where
 
-Each worker machine owns an **independent** workspace
-(`~/.local/share/hive-worker/workspace/` on that rig). There is **no
-replication or sync between workers** — by design: a rig may hold very
-large datasets, and file locality (artifacts stay on the machine that
-produced them) is a core architecture principle. A file written on one
-rig is invisible to agents homed on any other rig.
-
-Consequences:
-
-- **Same-rig collaboration is free** — agents on one worker share
-  `/workspace` fully.
-- **Cross-rig hand-offs go through the thread** (messages + chat
-  attachments), not the filesystem. Agents must never assume a teammate
-  on another worker can see their files.
-- The hub keeps **no copy** of workspace content (dumb hub; the
-  `/api/files` listing is relayed from the worker live).
-
-On startup the worker ensures only `.agents/skills/` exists
-(`hwrunner::seed_workspace`, hive-worker/src/runner.cpp). It does **not**
-seed company-drive folders or an `index.md`, so restarting a fresh or
-deliberately reset worker never recreates the historical layout. Agents
-create the conventions below on demand and maintain their own map if
-they need one. The separate hub-side workspace skeleton is managed by
-`ServerConfig::seed_workspace`.
-
-## Layout
-
-| Path | What lives there |
+| Path relative to the drive | Ownership and use |
 |---|---|
-| `departments/<dept>/` | Department-owned work. Agents work in THEIR department's folder unless the task is explicitly cross-department. |
-| `projects/<name>/` | Cross-department initiatives. One folder per project, always with a `README.md` (goal, status, contributors). |
-| `inbox/` | The user drops requests/files here for agents to pick up. |
-| `attachments/<thread-id>/` | Chat uploads, managed by the server. Read them; never reorganize. |
-| `scratch/` | Temporary working files — may be cleaned at any time. |
-| `archive/` | Finished/inactive work. Move, don't delete. |
-| `.hivemind/` | Server-owned (prompts, internal state) — agents don't touch. |
+| `projects/` and `departments/` | Optional conventions for team work. Add a README with scope, owners and current status. |
+| `.agents/skills/` | Writable [shared skills](skills.md) and curated starters. Reconnect preserves edits. |
+| `second-brain/` | [Shared Markdown knowledge](second-brain.md) with a rebuildable search index. |
+| `.hive-agent/<Name>/` | Agent-specific state, personal notes and any legacy history. |
+| `.daedalus/` | Icarus workspace branch state. Preserve it when switching engines. |
+| `attachments/<thread-id>/` | Thread files managed by HiveMind. Use `attach_file` instead of moving them manually. |
+| `shared/<share-id>/` and `incoming/<share-id>/` | Staged and fetched addressed shares. |
+| `.hivemind/boot.sh` | Optional executable startup hook for [agent services](hive-worker.md#agent-service-sharing-lan). |
+| `scratch/` and `archive/` | Optional temporary and completed work. |
 
-## Departments
+`hwrunner::seed_workspace` ensures the shared skills directory exists.
+It does not populate department folders or an index. The hub has a
+separate attachment workspace and [starter layout](../hive-server/data/workspace/index.md)
+seeded by `ServerConfig::seed_workspace` when its index is missing. That
+template does not synchronize files to workers.
 
-| Folder | Scope |
-|---|---|
-| `chief-of-staff/` | Coordination, cross-dept tracking, ops |
-| `design/` | Visual design, UI, wireframes, SVG assets, brand |
-| `engineering/` | Software development, code, infra, tooling |
-| `executive/` | CEO: decisions, strategy, board materials |
-| `marketing/` | Content, campaigns, brand assets, social |
-| `research/` | Knowledge gathering, market intel, fast-lookup docs |
+## Handing work to someone else
 
-Each department folder has a `README.md` naming its agents and local
-conventions — create it when the department is created, keep it current.
+- **Reply to a user** in the current thread. Use `attach_file` for a
+  workspace artifact. The hub records a worker reference and serves the
+  file on request. Switching the selected conversation never changes the
+  destination.
+- **Collaborate on one rig** by agreeing on a project directory. Leave
+  a short status note and a path. The drive is shared by all teammates
+  with access to that worker.
+- **Send to another teammate** with `share_file(path, target, note?)`.
+  The sender's worker stages a confined file up to 50 MB. The hub stores
+  metadata and queues a notification. Use `list_shared_files` and
+  `fetch_shared_file(share_id)` to retrieve it. Only sender and target
+  can fetch through this API. Same-worker requests copy locally. Cross-worker
+  requests relay chunks through the hub. The sender can call
+  `revoke_shared_file` to remove the staged copy. Previously fetched
+  copies remain.
 
-## House rules
+## Homes and moves
 
-1. **Start in your department folder.** Cross-department work gets a
-   `projects/<name>/` folder.
-2. **Every project folder gets a README.md the day it's created**: goal,
-   current status, where things stand. It's how the next agent (or the
-   user) picks up the work without asking.
-3. **Markdown and plain text first** — the universal interface; anyone
-   (agent or human) can read them with no tools.
-4. **Hand-offs are files, not memory — within a rig.** Leaving work for
-   another department ON THIS WORKER? Write it where they work, and say
-   so in the thread. Handing off to an agent on ANOTHER worker? The
-   files must travel through the thread (attachments) or a user-mediated
-   copy — the other rig cannot see this filesystem.
-5. **Names: kebab-case, ISO dates** (`2026-08-24-launch-plan.md`).
-6. **Never delete** outside `scratch/`. Move to `archive/` instead.
-7. `/home/hive` is the agent's private container home — tools, notes,
-   drafts not ready to share. The moment it's for the team, it goes to
-   `/workspace`.
+Each container gets a separate persistent `/home/hive` backed by
+`home-<agent-id>/` on its worker. Store CLI logins, private skills and
+session metadata there. A [host agent](host-agents.md) uses its Unix home.
+The shared workspace is visible to teammates. Keep credentials out of it.
 
-## Host agents (Phase 72)
-
-Bare-metal host agents share this workspace directly. Set the worker's
-`--host-workspace-root` (or `HIVE_HOST_WORKSPACE_ROOT`) to the standard
-worker workspace, `/home/hivemind/.local/share/hive-worker/workspace`;
-every host agent runs there while containers see the same directory as
-`/workspace`. A larger disk or RAID can be mounted at that standard
-path. The workspace is permanent: roster delete and deprovision never
-touch it. See [host-agents.md](host-agents.md).
-
-## Related
-
-- The **`hive-workspace` skill** (global skills library) distils this for
-  on-demand agent discovery.
-- Mount mechanics (state tree, /skills, home volumes): `docs/containers.md`.
+Workers have independent drives. A [CLI migration](cli-agents.md#delivery-and-recovery)
+copies portable personal notes only. Provision the destination profile
+and move needed project files separately. Container replacement preserves
+the mounts. Deleting an agent removes private state and can permanently
+remove its home. Back up first.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep HiveMind desktop sockets current across session changes
+
+[Timer]
+OnStartupSec=5s
+OnUnitActiveSec=10s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

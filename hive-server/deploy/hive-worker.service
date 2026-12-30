@@ -5,9 +5,8 @@
 #      sudo loginctl enable-linger hivemind
 #   1. As hivemind, build ~/hivemind, then:
 #      cp hive-worker.service ~/.config/systemd/user/hive-worker.service
-#   2. Edit @WORKER_NAME@ (hub-unique, e.g. gpu-rig) and @WORKER_KEY@
-#      (mint on the hub host: build/hive-server/hive-server enroll-worker
-#       <name>  — prints an hmwk_… key)
+#   2. Edit @WORKER_NAME@ and the hub origin. Put the single enrollment
+#      key in ~/.config/hivemind/worker.key with mode 0600.
 #   3. systemctl --user daemon-reload
 #      systemctl --user enable --now hive-worker
 #   4. sudo loginctl enable-linger $USER   (start at boot, survive logout)
@@ -27,7 +26,7 @@ Type=simple
 # on stop, so forwarding survives deploys. (Phase 54, 2026-09-14)
 KillMode=mixed
 WorkingDirectory=%h/hivemind
-ExecStart=%h/hivemind/build/hive-worker/hive-worker --server wss://hub.example.com --key @WORKER_KEY@ --name @WORKER_NAME@
+ExecStart=%h/hivemind/build/hive-worker/hive-worker --server wss://hub.example.com --key-file %h/.config/hivemind/worker.key --name @WORKER_NAME@
 Restart=on-failure
 RestartSec=5
 

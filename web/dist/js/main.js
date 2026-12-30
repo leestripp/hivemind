@@ -1,20 +1,19 @@
 // js/main.js — boot + page router. Agents is the default landing page.
 import { $ } from './util.js';
-import { enterAgents, leaveAgents, initAgents } from './pages/agents.js?v=20261027a';
-import { enterSettings, initSettings } from './pages/settings.js';
+import { enterAgents, leaveAgents, initAgents } from './pages/agents.js?v=20261230c';
+import { enterSettings, initSettings } from './pages/settings.js?v=20261230c';
 import { enterKeys, initKeys } from './pages/keys.js';
-import { enterModels, initModels } from './pages/models.js';
 import { enterTasks, initTasks } from './pages/tasks.js';
 import { enterSkills, initSkills } from './pages/skills.js';
 import { enterSecrets, initSecrets } from './pages/secrets.js';
 import { enterFiles, initFiles } from './pages/files.js';
-import { enterWorkers, leaveWorkers, initWorkers } from './pages/workers.js';
+import { enterWorkers, leaveWorkers, initWorkers } from './pages/workers.js?v=20261230c';
 import { enterSystem, leaveSystem, initSystem } from './pages/system.js';
 import { getTheme } from './util.js';
 
 document.documentElement.dataset.theme = getTheme();   // Phase 19
 
-const PAGES = ['agents', 'tasks', 'files', 'skills', 'secrets', 'models', 'workers', 'system', 'keys', 'settings'];   // sidebar order
+const PAGES = ['agents', 'tasks', 'files', 'skills', 'secrets', 'workers', 'system', 'keys', 'settings'];   // sidebar order
 
 function showPage(name) {
   if (!PAGES.includes(name)) name = 'agents';
@@ -24,7 +23,6 @@ function showPage(name) {
     b.classList.toggle('active', b.dataset.page === name));
   if (location.hash !== '#/' + name) history.replaceState(null, '', '#/' + name);
   if (name === 'agents')   enterAgents(); else leaveAgents();
-  if (name === 'models')   enterModels();
   if (name === 'tasks')    enterTasks();
   if (name === 'skills')   enterSkills();
   if (name === 'files')    enterFiles();
@@ -42,7 +40,6 @@ initAgents();
 initKeys();
 initWorkers();
 initSystem();
-initModels();
 initTasks();
 initSkills();
 initFiles();

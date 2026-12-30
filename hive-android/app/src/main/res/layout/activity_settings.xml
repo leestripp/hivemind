@@ -60,7 +60,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="Read my notifications aloud (SMS, missed calls)"
+        android:text="Share notifications silently"
         android:textColor="@color/text" />
 
     <TextView
@@ -68,7 +68,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="Also share them with agent:"
+        android:text="Send to this agent’s direct thread"
         android:textColor="@color/text" />
 
     <Spinner

@@ -11,14 +11,11 @@ macro(hive_worker_test name)
     add_test(NAME ${name} COMMAND ${name})
 endmacro()
 
-# Phase B fleet harness: the PURE pre-gate tests (resolved_image mapping,
-# resolve_model default resolution) always run under ctest; container
-# spawning only happens when HIVE_TEST_API_KEY is set (skip = rc 77).
 hive_worker_test(test_fleet)
-set_tests_properties(test_fleet PROPERTIES SKIP_RETURN_CODE 77)
 
 # Fresh workspace seeding creates only .agents/skills and never clobbers content.
 hive_worker_test(test_workspace_seed)
+hive_worker_test(test_cli_journal)
 
 # Typed per-agent host TCP grants and canonical pasta network rendering.
 hive_worker_test(test_host_ports)
@@ -29,8 +26,6 @@ set_tests_properties(test_host_ports_live PROPERTIES SKIP_RETURN_CODE 77)
 # Per-agent service-port registry + advertised host address (2026-10-09).
 hive_worker_test(test_service_ports)
 hive_worker_test(test_migration_ops)
-# Requires the zstd CLI for `tar --zstd`; absent hosts exit 77.
-set_tests_properties(test_migration_ops PROPERTIES SKIP_RETURN_CODE 77)
 
 # Hub heartbeat acknowledgements must reset the silent-connection watchdog.
 hive_worker_test(test_heartbeat_watchdog)

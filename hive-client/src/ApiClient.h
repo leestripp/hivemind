@@ -48,29 +48,28 @@ public:
     // ── roster ────────────────────────────────────────────────────────────
     nlohmann::json list_agents();                                    // GET /api/agents
     nlohmann::json templates();                                      // GET /api/templates (Phase 19)
+    void answer_approval(const std::string& agent, const nlohmann::json& prompt, bool approved);
     nlohmann::json create_agent(const std::string& name, const std::string& role,
-                                const std::string& model,
                                 const std::string& workspace_mode,
                                 const std::string& avatar = "",
                                 const std::string& worker = "",
                                 const std::string& type = "",
                                 const std::string& memory = "",
                                 double cpus = -1,                     // Phase 69: -1 = default
-                                const std::string& thinking_level = "", // 2026-10-01: "" = inherit from model
                                 int host_agent = -1,              // Phase 72: -1 omit, 0/1 set
-                                std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt);
+                                std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt,
+                                nlohmann::json cli = nullptr);
     nlohmann::json update_agent(const std::string& id,
                                 const std::string& name, const std::string& role,
-                                const std::string& model,
                                 const std::string& workspace_mode,
                                 const std::string& avatar,
                                 const std::string& worker = "",
                                 const std::string& type = "",
                                 const std::string& memory = "",
                                 double cpus = -1,                     // Phase 69: -1 keep, 0 reset
-                                const std::string& thinking_level = "", // 2026-10-01: "" keep, "default" clears, else set
                                 int host_agent = -1,              // Phase 72: -1 omit, 0/1 set
-                                std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt);
+                                std::optional<hivemind::HostTcpPorts> host_tcp_ports = std::nullopt,
+                                nlohmann::json cli = nullptr);
     nlohmann::json list_workers();                                   // GET /api/workers (Phase 30)
     nlohmann::json delete_agent(const std::string& id,
                                 const std::string& reassign_to = "");  // DELETE /api/agents/:id[?reassign_to=]
@@ -115,7 +114,8 @@ public:
     nlohmann::json post_message(const std::string& thread_id,
                                 const std::string& body,
                                 const nlohmann::json& attachments
-                                    = nlohmann::json::array());
+                                    = nlohmann::json::array(),
+                                const std::string& steer_task = "");
     /// Phase 18: raw-binary upload → <workspace>/attachments/<thread>/.
     /// Returns the server's attachment metadata {name, path, host_path, size}.
     nlohmann::json upload_attachment(const std::string& thread_id,
@@ -128,7 +128,6 @@ public:
     void clear_thread(const std::string& thread_id);      // DELETE …/:id
 
     // ── misc ──────────────────────────────────────────────────────────────
-    nlohmann::json models();                                         // GET /api/models
 
     /// Raw-bytes GET (Phase 34: attachment/image download). Throws on
     /// transport or HTTP error. Path may contain a query string.

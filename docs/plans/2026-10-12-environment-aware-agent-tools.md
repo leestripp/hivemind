@@ -1,6 +1,11 @@
 # Plan — One hive-agent, Two Runtimes: environment-aware Agent Tools
 
-Status: **PROPOSED 2026-10-12** — awaiting Lee's sign-off before code.
+> **Archived proposal from 12 October 2026.** The worker now exposes runtime
+> and workspace information to the agent. The CLI engine is a separate
+> roster choice from container or host placement. Current behavior is in
+> [host agents](../host-agents.md), [containers](../containers.md) and
+> [CLI teammates](../cli-agents.md). The original proposal follows.
+
 Triggered by Lee: "get the hive-agent working on both podman container
 and bare metal; a lot of the Agent Tools don't work correctly. Do we
 need 2 versions, or can the tools be aware of the agent type?"

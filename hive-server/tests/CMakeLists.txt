@@ -47,16 +47,14 @@ hivemind_test(test_system_routes)
 hivemind_test(test_fanin_policy)
 hivemind_test(test_chat_throttle)
 hivemind_test(test_agent_relay)
+hivemind_test(test_cli_delivery)
 hivemind_test(test_turn_attachments)
 hivemind_test(test_watchdog_policy)
-hivemind_test(test_user_inbox)
+hivemind_test(test_thread_retirement)
 hivemind_test(test_secret_create)
 hivemind_test(test_secret_delete)
 hivemind_test(test_secret_routes)
 
-# Phase 43: hub LlmStore (provider/model registry, dispatch resolution).
-hivemind_test(test_llmstore)
-hivemind_test(test_model_catalog)
 hivemind_test(test_share_store)
 
 # Curated starter catalog only: no arbitrary installs or per-agent switches.

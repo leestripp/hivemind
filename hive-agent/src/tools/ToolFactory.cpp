@@ -1,7 +1,5 @@
 #include "tools/ToolFactory.h"
 #include "tools/McpProxiedTool.h"
-#include "tools/UserTool.h"
-#include "tools/SetStatusTool.h"
 #include "tools/BashTool.h"
 #include "tools/SkillTool.h"
 #include "tools/MemoryTool.h"
@@ -11,8 +9,6 @@
 #include "tools/WebSearchTool.h"
 #include "tools/SearxngSearchTool.h"
 #include "tools/PDFTool.h"
-#include "tools/TodoListTool.h"
-#include "tools/ListToolsTool.h"
 #include "mcp/McpServerManager.h"
 #include "core/FileIO.h"
 #include "core/ThreadPool.h"
@@ -56,33 +52,6 @@ bool ToolFactory::unregister_tool(const std::string& tool_name) {
     return false;
 }
 void ToolFactory::initialize_tools() {
-    // §TOOL-TRIM (prompt.txt): the default tool surface is intentionally
-    // minimal. Only the tools required for a functional agent are
-    // registered here. File / git / grep/wiki-search / system-info /
-    // background-process / network tools live in demos/example-tools/
-    // and are registered by hosts that need them.
-    // §PDF-CORE (2026-08-31): read_pdf moved back into core -- poppler-cpp
-    // is a REQUIRED build dependency of the library, so the tool ships as
-    // a built-in rather than an opt-in example.
-
-    // User interaction tools
-    register_tool(std::make_shared<TellUserTool>());
-    register_tool(std::make_shared<StopTool>());
-
-    // §COMPRESS-TOOL (2026-08-14): model-facing compression trigger,
-    // restored. The tool only schedules compression — LLMClient turns the
-    // result into the same compress_requested_ flag as
-    // Agent::compress_context(), consumed at the cycle boundary.
-    register_tool(std::make_shared<CompressContextTool>());
-
-    // §State Machine: agent-driven state transitions.
-    register_tool(std::make_shared<SetStatusTool>());
-
-    // §LIST-TOOLS (2026-09-20): ground-truth introspection — models asked
-    // "what tools do you have?" answer from (possibly stale) conversation
-    // history otherwise.
-    register_tool(std::make_shared<ListToolsTool>());
-
     // Bash tool
     register_tool(std::make_shared<BashTool>());
 
@@ -102,13 +71,6 @@ void ToolFactory::initialize_tools() {
 
     // Shared long-term Markdown knowledge for every agent on this worker.
     register_tool(std::make_shared<BrainTool>());
-
-    // §READ-IMAGE-CORE (2026-08-10): local image -> base64 data URI so
-    // vision-capable models (Kimi K3, moonshot-v1-*-vision) can see it.
-    // LLMClient carries the data URI into the next request as an
-    // image_url content part and strips it from stored history, so the
-    // tool is only useful when registered by default. Returns a
-    // descriptive error for unsupported formats (e.g. SVG).
     register_tool(std::make_shared<ReadImageTool>());
 
     // §PDF-CORE: extract text from PDF files via poppler-cpp (required dep).
@@ -129,19 +91,6 @@ void ToolFactory::initialize_tools() {
     // (DuckDuckGo) stays as the credential-free fallback.
     register_tool(std::make_shared<SearxngSearchTool>());
 
-    // Todo list tools
-    register_tool(std::make_shared<TodoAddTool>());
-    register_tool(std::make_shared<TodoEditTool>());
-    register_tool(std::make_shared<TodoDeleteTool>());
-    register_tool(std::make_shared<TodoListTool>());
-    register_tool(std::make_shared<TodoSetMaxTool>());
-    register_tool(std::make_shared<TodoCountTool>());
-    register_tool(std::make_shared<TodoClearTool>());
-
-    // MCP tools are NOT registered statically. They are populated dynamically
-    // by `refresh_mcp_tools()` (called from LLMClient) so each server's
-    // `tools/list` becomes one `McpProxiedTool` named `mcp__<server>__<tool>`.
-    // See Agent.md §18.
 }
 json ToolFactory::get_all_definitions() const {
     json definitions = json::array();

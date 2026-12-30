@@ -50,12 +50,51 @@ class VoiceActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var sphere: SphereView
+    private lateinit var usageBar: UsageBar
     private lateinit var status: TextView
     private lateinit var talk: Button
     private lateinit var cancel: Button
+    private lateinit var steer: Button
+    private var steerTarget = ""
+    private var recordingTarget = ""
+    private var postingText = false
+
+    private fun updateSteer(task: String) {
+        steerTarget = task
+        steer.visibility = if (!chatMode && task.isNotEmpty() && !stopping &&
+            (phase == Phase.THINKING || phase == Phase.STREAMING)) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.chatSteer).isEnabled = task.isNotEmpty() && !postingText
+    }
+
+    private fun sendChat(target: String) {
+        val draft = findViewById<android.widget.EditText>(R.id.chatDraft)
+        val text = draft.text.toString()
+        val thread = threadId
+        if (text.isBlank() || postingText || thread.isEmpty()) return
+        postingText = true
+        updateSteer(steerTarget)
+        val send = findViewById<Button>(R.id.chatSend)
+        send.isEnabled = false
+        io.execute {
+            val result = runCatching {
+                if (target.isEmpty()) api.postMessage(thread, text)
+                else api.steer(thread, target, text)
+            }
+            ui.post {
+                postingText = false
+                send.isEnabled = true
+                updateSteer(steerTarget)
+                if (result.isSuccess) {
+                    if (draft.text.toString() == text) draft.text.clear()
+                    chatPanel?.refresh()
+                } else draft.error = result.exceptionOrNull()?.message ?: "Message not confirmed"
+            }
+        }
+    }
     private lateinit var stt: SttEngine
     private lateinit var tts: TtsEngine
     private lateinit var api: ApiClient
+    private val approvals = ApprovalDialog()
 
     private var phase = Phase.SETUP
     private var agentId = ""
@@ -81,8 +120,8 @@ class VoiceActivity : Activity() {
     private var lastMessageId = ""
     private val finalReply = StringBuilder()
 
-    // -- inbox watch ----------------------------------------------------------
-    /** Agent id -> display name, for "PA says: …" inbox attribution. */
+    // -- conversation watch ----------------------------------------------------------
+    /** Agent id -> display name, for "PA says: …" conversation attribution. */
     private var agentNames = mapOf<String, String>()
     /** A whole message awaiting speech: the text plus WHO sent it, so
      *  it can be read in the sender's own voice (Phase 68). */
@@ -113,7 +152,7 @@ class VoiceActivity : Activity() {
      *  a turn only times out when it STALLS, never for being long. */
     private var lastProgressMs = 0L
     private var lastPartialLen = 0
-    /** Partial length a stalled narration gave up at — inboxWatch must not
+    /** Partial length a stalled narration gave up at — conversationWatch must not
      *  re-narrate the same stuck turn until the partial GROWS past this
      *  (reset when the turn ends / busy goes false). */
     private var narrationGiveUpLen = 0
@@ -154,6 +193,7 @@ class VoiceActivity : Activity() {
                 intent.getStringExtra(EXTRA_AGENT_AVATAR).orEmpty()))
 
         sphere = findViewById(R.id.sphereView)
+        usageBar = UsageBar(findViewById(R.id.voiceUsage), findViewById(R.id.chatUsage))
         status = findViewById(R.id.statusText)
         talk = findViewById(R.id.talkButton)
         // Fixed bottom row: STOP — TALK — CHAT (lee 2026-10-14: chat
@@ -163,6 +203,25 @@ class VoiceActivity : Activity() {
         findViewById<android.widget.ImageButton>(R.id.chatBackButton)
             .setOnClickListener { showVoiceMode() }
         cancel = findViewById(R.id.cancelButton)
+        steer = findViewById(R.id.steerButton)
+        steer.setOnClickListener {
+            if (steerTarget.isEmpty() || stopping ||
+                (phase != Phase.THINKING && phase != Phase.STREAMING)) return@setOnClickListener
+            tts.stop()
+            stopSpeakAnimator()
+            turnGen++
+            recordingTarget = steerTarget
+            maybeStartListening()
+            if (phase == Phase.LISTENING) {
+                talk.isEnabled = true
+                talk.text = "STEER"
+                steer.visibility = View.GONE
+            }
+        }
+        findViewById<Button>(R.id.chatSend).setOnClickListener { sendChat("") }
+        findViewById<Button>(R.id.chatSteer).setOnClickListener {
+            if (steerTarget.isNotEmpty()) sendChat(steerTarget)
+        }
 
         api = ApiClient(Prefs.hubUrl(this), Prefs.apiKey(this))
         stt = SttEngine(
@@ -237,6 +296,7 @@ class VoiceActivity : Activity() {
     private fun showChatMode() {
         if (chatMode) return
         chatMode = true
+        updateSteer(steerTarget)
         sphere.visibility = android.view.View.GONE
         findViewById<android.view.View>(R.id.buttonRow).visibility = android.view.View.GONE
         findViewById<android.view.View>(R.id.chatPanel).visibility = android.view.View.VISIBLE
@@ -250,6 +310,7 @@ class VoiceActivity : Activity() {
     private fun showVoiceMode() {
         if (!chatMode) return
         chatMode = false
+        updateSteer(steerTarget)
         findViewById<android.view.View>(R.id.chatPanel).visibility = android.view.View.GONE
         sphere.visibility = android.view.View.VISIBLE
         findViewById<android.view.View>(R.id.buttonRow).visibility = android.view.View.VISIBLE
@@ -268,12 +329,12 @@ class VoiceActivity : Activity() {
                 // 2026-10-01: opening the voice chat == viewing the
                 // thread — clear the hub's unread mark (best effort).
                 runCatching { api.markRead(threadId) }
-                agentNames = runCatching {
-                    api.listAgents().associate { it.id to it.name }
-                }.getOrDefault(emptyMap())
+                val roster = runCatching { api.listAgents() }.getOrDefault(emptyList())
+                agentNames = roster.associate { it.id to it.name }
                 ui.post {
+                    usageBar.update(roster.firstOrNull { it.id == agentId })
                     toIdle("Tap TALK and speak")
-                    ui.postDelayed(inboxWatch, IDLE_POLL_MS)
+                    ui.postDelayed(conversationWatch, IDLE_POLL_MS)
                 }
             } catch (e: Exception) {
                 ui.post {
@@ -296,6 +357,8 @@ class VoiceActivity : Activity() {
         stopping = false
         queuedBehindStop = false
         phase = Phase.IDLE
+        recordingTarget = ""
+        updateSteer("")
         finalReply.clear()
         finalCredit = 0
         narratedLive = ""
@@ -339,7 +402,7 @@ class VoiceActivity : Activity() {
         finalReply.clear()
         finalCredit = 0
         // The streamed reply comes from the SESSION agent — re-apply its
-        // voice (a just-spoken inbox note may have left another agent's
+        // voice (a just-spoken conversation note may have left another agent's
         // voice active on the engine).
         tts.applyVoice(voiceNameFor(agentId))
         sphere.setSphereState(SphereState.PROCESSING)
@@ -356,6 +419,7 @@ class VoiceActivity : Activity() {
         // message is posted once the transcript is FINAL (the alternative —
         // reading it here — would drop the last fraction of a second of
         // speech, or block the UI on the capture-thread join).
+        val target = recordingTarget
         stt.stop {
             if (phase != Phase.THINKING) return@stop  // cancelled meanwhile
             val text = stt.transcript.trim()
@@ -364,7 +428,7 @@ class VoiceActivity : Activity() {
                 return@stop
             }
             ui.post { status.text = "Sending…" }
-            io.execute { postTranscript(text) }
+            io.execute { postTranscript(text, target) }
         }
     }
 
@@ -409,16 +473,16 @@ class VoiceActivity : Activity() {
 
     /** Post the complete transcript as exactly ONE user message. A vanished
      *  DM is re-resolved once before surfacing a failure. */
-    private fun postTranscript(text: String) {
+    private fun postTranscript(text: String, target: String = "") {
         val cleaned = sanitizeTranscript(text)
         if (cleaned.isEmpty()) {
             ui.post { toIdle("Didn't catch that — tap TALK to retry") }
             return
         }
         try {
-            sendAndEnterWait(cleaned)
+            sendAndEnterWait(cleaned, target)
         } catch (e: Exception) {
-            if (reresolveIfThreadGone(e)) {
+            if (target.isEmpty() && reresolveIfThreadGone(e)) {
                 try {
                     sendAndEnterWait(cleaned)
                     return
@@ -443,13 +507,14 @@ class VoiceActivity : Activity() {
      * turn's leftovers as if they answered (the "old message read out"
      * bug).
      */
-    private fun sendAndEnterWait(text: String) {
+    private fun sendAndEnterWait(text: String, target: String = "") {
         val preAct = runCatching { api.activity(threadId) }.getOrNull()
         val agentBusy = runCatching {
             api.listAgents().firstOrNull { it.id == agentId }?.busy == true
         }.getOrDefault(false)
-        val queued = preAct?.cancelling == true || agentBusy
-        api.postMessage(threadId, text, source = "voice")
+        val queued = target.isEmpty() && (preAct?.cancelling == true || agentBusy)
+        if (target.isEmpty()) api.postMessage(threadId, text, source = "voice")
+        else api.steer(threadId, target, text, source = "voice")
         ui.post {
             if (phase != Phase.THINKING) return@post
             queuedBehindStop = queued
@@ -487,10 +552,10 @@ class VoiceActivity : Activity() {
         }
     }
 
-    // -- Inbox + DM idle watch -------------------------------------------------
+    // -- DM idle watch -------------------------------------------------
 
     /**
-     * At IDLE, poll the DM and the User Inbox for anything new. Agent
+     * At IDLE, poll the current DM for anything new. Agent
      * messages become pending speech — spoken ONLY at idle boundaries,
      * in arrival order, one after another (TTS is itself a serial
      * queue). While the user records or a reply streams, arriving notes
@@ -500,10 +565,23 @@ class VoiceActivity : Activity() {
     private var chatPanel: ChatPanel? = null
     private var chatMode = false
 
-    private val inboxWatch = object : Runnable {
+    private val conversationWatch = object : Runnable {
         override fun run() {
+            if (backgrounded || isDestroyed) return
             if (phase != Phase.IDLE) {
-                ui.postDelayed(this, IDLE_POLL_MS)
+                // Active turns skip the idle message watch. Refresh stats at
+                // roster cadence, independently of fast streaming polls.
+                io.execute {
+                    val agent = runCatching { api.listAgents().firstOrNull { it.id == agentId } }.getOrNull()
+                    ui.post {
+                        if (!backgrounded && !isDestroyed) {
+                            usageBar.update(agent)
+                            approvals.update(this@VoiceActivity, api, io, agent)
+                            ui.removeCallbacks(this)
+                            ui.postDelayed(this, IDLE_POLL_MS)
+                        }
+                    }
+                }
                 return
             }
             io.execute {
@@ -532,13 +610,9 @@ class VoiceActivity : Activity() {
                     // stored message (2026-09-29: "chunks sit in the live
                     // feed while the user waits").
                     val act = runCatching { api.activity(threadId) }.getOrNull()
-                    // Deliberately no You/inbox narration: completion
-                    // notes there duplicate what the agent's DM narration
-                    // already spoke. The inbox is left unread for the text
-                    // UIs. (lee, 2026-10-25)
                     // Agent state edge watch (2026-10-01): read state
                     // transitions aloud, edge-triggered + dwelled. Also
-                    // refresh agentNames so inbox notes name new agents.
+                    // refresh agentNames so conversation notes name new agents.
                     val roster = runCatching { api.listAgents() }
                         .getOrDefault(emptyList())
                     // Agent-global busy (any thread) — the roster is the
@@ -559,6 +633,9 @@ class VoiceActivity : Activity() {
                     // unread from voice sessions.
                     if (dmConsumed) runCatching { api.markRead(threadId) }
                     ui.post {
+                        usageBar.update(me)
+                        approvals.update(this@VoiceActivity, api, io, me)
+                        updateSteer(act?.steerTask.orEmpty())
                         // Stop confirmation (agent level): the agent was
                         // told to stop while a long-running command was
                         // in progress and it stayed busy past the bounded
@@ -618,7 +695,7 @@ class VoiceActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     if (!reresolveIfThreadGone(e))
-                        Log.w(TAG, "inbox poll failed: ${e.message}")
+                        Log.w(TAG, "conversation poll failed: ${e.message}")
                     ui.postDelayed(this, IDLE_POLL_MS)
                 }
             }
@@ -630,7 +707,7 @@ class VoiceActivity : Activity() {
      * reply on this DM thread): mirror sendTranscript's THINKING setup and
      * let pollTick/handleTick drive the same sentence-by-sentence streaming
      * as a voice-started reply. pollTick consumes the final stored message
-     * itself, so inboxWatch never speaks it twice.
+     * itself, so conversationWatch never speaks it twice.
      */
     private fun startIdleNarration() {
         if (phase != Phase.IDLE) return
@@ -671,7 +748,7 @@ class VoiceActivity : Activity() {
     /**
      * The voice a message should be READ in: the sender's configured
      * voice when they have one (VoicePickerActivity), else the session
-     * agent's, else null = engine default. This is what makes an inbox
+     * agent's, else null = engine default. This is what makes an conversation
      * note from Honey sound like Honey while chatting with PA.
      */
     private fun voiceNameFor(senderId: String): String? {
@@ -684,7 +761,7 @@ class VoiceActivity : Activity() {
     /** Speak the next pending note — IDLE only. */
     private fun speakPending() {
         if (phase != Phase.IDLE || pendingSpeech.isEmpty()) return
-        if (backgrounded) return  // notes speak on resume via inboxWatch
+        if (backgrounded) return  // notes speak on resume via conversationWatch
         val note = pendingSpeech.removeFirst()
         tts.applyVoice(voiceNameFor(note.senderId))
         turnDone = true            // standalone note: nothing more coming
@@ -751,8 +828,10 @@ class VoiceActivity : Activity() {
                     val cancelling = act.cancelling
                     val grew = appended || partial.length > lastPartialLen
                     if (partial.isNotEmpty()) lastPartialLen = partial.length
-                    ui.post { handleTick(busy, error, partial, cancelling,
-                                         gen, grew) }
+                    ui.post {
+                        if (gen == turnGen) updateSteer(act.steerTask)
+                        handleTick(busy, error, partial, cancelling, gen, grew)
+                    }
                 } catch (e: Exception) {
                     // A vanished DM thread is not a network blip — re-resolve
                     // onto the canonical DM and keep polling.
@@ -847,7 +926,7 @@ class VoiceActivity : Activity() {
         }
         drainSpeech(flush = !busy)
         // The posted message for this turn arrives after the turn ends (or
-        // via the inbox watch mid-turn); remember exactly what the live
+        // via the conversation watch mid-turn); remember exactly what the live
         // feed already queued so the message handler can trim down to the
         // unheard tail instead of re-reading the whole reply.
         if (spokenLen > 0) narratedLive = streamText.substring(0, spokenLen)
@@ -860,7 +939,7 @@ class VoiceActivity : Activity() {
             // everything past the spoken cursor was never heard — and
             // toIdle() below wipes that cursor. Hand the unheard tail to
             // the pending-note queue instead; it speaks on resume via the
-            // re-armed inboxWatch / onResume drain.
+            // re-armed conversationWatch / onResume drain.
             if (backgrounded && spokenLen < streamText.length) {
                 val tail = streamText.substring(spokenLen).trim()
                 if (tail.isNotEmpty())
@@ -965,7 +1044,7 @@ class VoiceActivity : Activity() {
     }
 
     private fun cancelCurrent() {
-        // Stop means STOP: queued inbox notes must not start playing the
+        // Stop means STOP: queued conversation notes must not start playing the
         // moment the cancel lands (toIdle would otherwise drain them).
         pendingSpeech.clear()
         when (phase) {
@@ -995,7 +1074,7 @@ class VoiceActivity : Activity() {
      * the user is queuing a new message whose pre-poll copes with a still-
      * busy agent). Anything the cancelled turn still STORES is swallowed
      * (the poll baseline moves past it) so its ghost can't be picked up by
-     * inboxWatch and spoken as a "note" later.
+     * conversationWatch and spoken as a "note" later.
      */
     private fun issueCancelAndResync() {
         io.execute {
@@ -1133,11 +1212,11 @@ class VoiceActivity : Activity() {
         sphere.onResume()
         // Re-arm the idle watch (removeCallbacks first — onResume also
         // fires at creation, before openThread's own first post).
-        ui.removeCallbacks(inboxWatch)
-        ui.postDelayed(inboxWatch, IDLE_POLL_MS)
+        ui.removeCallbacks(conversationWatch)
+        ui.postDelayed(conversationWatch, IDLE_POLL_MS)
         backgrounded = false
         // Speak anything captured while away: unheard turn tails (noted
-        // at turn end — toIdle wipes the speech cursor) and queued inbox
+        // at turn end — toIdle wipes the speech cursor) and queued conversation
         // notes. A turn still live resumes via its next poll tick.
         speakPending()
     }
@@ -1145,8 +1224,8 @@ class VoiceActivity : Activity() {
     override fun onPause() {
         sphere.onPause()
         // Stop the idle watch entirely: no on-device audio from queued
-        // announcements or inbox narration while backgrounded.
-        ui.removeCallbacks(inboxWatch)
+        // announcements or conversation narration while backgrounded.
+        ui.removeCallbacks(conversationWatch)
         backgrounded = true
         // 2026-10-16 (lee): backgrounding must NEVER cancel the agent's
         // turn — work continues server-side and the reply (with any

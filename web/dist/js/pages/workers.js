@@ -34,6 +34,7 @@ function fmtAgo(iso) {
 function fmtCaps(caps) {
   if (!caps || typeof caps !== 'object') return '—';
   const parts = Object.entries(caps).map(([k, v]) =>
+    k === 'cli_engines' && Array.isArray(v) ? 'CLI drivers · ' + v.join(', ') :
     v === true ? k : `${k}=${v}`);
   return parts.length ? esc(parts.join('  ')) : '—';
 }

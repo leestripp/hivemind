@@ -7,6 +7,10 @@ so this checks the network contract rather than inferring it from visible text.
 
 Requires a desktop display. Run with:
     cmake --build build --target check-voice-back-ui
+
+Exercise the roster with real pointer events in an isolated X server:
+    GDK_BACKEND=x11 GTK_A11Y=atspi HIVE_TEST_POINTER=1 xvfb-run -a \
+        dbus-run-session -- /usr/bin/python3 hive-client/tests/voice_back_ui_regression.py
 """
 
 from __future__ import annotations
@@ -151,9 +155,46 @@ def wait_for(predicate, description: str, timeout: float = 20.0) -> None:
     raise AssertionError(f"timed out waiting for {description}; latest={latest}")
 
 
+def pointer_test(ui: str, hub: FakeHub) -> None:
+    """Optional real mouse test for a private Xvfb with AT-SPI enabled."""
+    from messaging_ui_regression import Atspi, client_app, descendants, wait_for as find
+
+    def widget(name):
+        for obj in descendants(client_app()):
+            if name in obj.get_name() and obj.get_state_set().contains(Atspi.StateType.SHOWING):
+                bounds = obj.get_extents(Atspi.CoordType.WINDOW)
+                if bounds.width > 0 and bounds.height > 0:
+                    return bounds
+
+    def click(name, button):
+        rect = find(lambda: widget(name), name, timeout=5)
+        x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
+        Atspi.generate_mouse_event(x, y, "abs")
+        time.sleep(.1)
+        Atspi.generate_mouse_event(x, y, f"b{button}c")
+        time.sleep(.4)
+
+    # With no window manager under Xvfb both top-level windows start at (0,0).
+    # GTK4 reports valid WINDOW coordinates even for the nested popover.
+    find(client_app, "client")
+    click(AGENT["name"], 3)
+    assert not call(ui, "GET", "/ui/state").get("voice_mode")
+    click("Edit Agent", 1)
+    find(lambda: widget("Edit agent"), "editor dialog", timeout=4)
+    assert not call(ui, "GET", "/ui/state").get("voice_mode")
+    click("Cancel", 1)
+    assert not call(ui, "GET", "/ui/state").get("voice_mode")
+    assert ("POST", "/api/threads") not in hub.requests, hub.requests
+    click(AGENT["name"], 1)
+    wait_for(lambda: call(ui, "GET", "/ui/state").get("voice_mode"), "primary click")
+    assert call(ui, "POST", "/ui/action/voice-back").get("was_open")
+    print("PASS: right-click Edit stayed in chat and primary click opened voice")
+
+
 def main() -> None:
     client = (Path(__file__).resolve().parents[2] /
               "build" / "hive-client" / "hive-client")
+    client = Path(os.environ.get("HIVEMIND_CLIENT_BINARY", client))
     if not client.is_file():
         raise SystemExit(f"build hive-client first: {client} not found")
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
@@ -185,6 +226,8 @@ def main() -> None:
             wait_for(lambda: any(a.get("id") == AGENT_ID for a in
                                  call(ui, "GET", "/ui/state").get("agents", [])),
                      "fake hub roster")
+            if os.environ.get("HIVE_TEST_POINTER"):
+                pointer_test(ui, hub)
             for attempt in range(2):
                 selected = call(ui, "POST", "/ui/action/select-agent",
                                 {"agent": AGENT_ID})

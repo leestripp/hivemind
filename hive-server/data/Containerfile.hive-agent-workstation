@@ -1,0 +1,14 @@
+# AerynOS desktop agent. Build the standard base with the release supervisor first.
+FROM localhost/hive-agent:latest
+USER root
+RUN chmod -R a+rX /usr/local/share/hive-agent/skills \
+    && chmod 0755 /usr/local/bin/hive-screen.sh /usr/local/bin/hive-chrome.sh \
+    && chmod 0644 /etc/xdg/openbox/menu.xml \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libgbm1 vulkan-tools \
+        mesa-utils wayland-utils pulseaudio-utils pipewire-bin rocminfo tini \
+    && rm -rf /var/lib/apt/lists/*
+USER hive
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+CMD ["sleep", "infinity"]

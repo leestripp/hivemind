@@ -71,6 +71,6 @@ inline constexpr std::string_view kVoiceChannelHint =
     "numbers, dates and abbreviations the way they should be spoken; "
     "keep it conversational and concise unless I ask for detail. "
     "If you need another agent's input, use message_agent to consult "
-    "them, then report the answer back to me via message_user.)\n";
+    "them, then give me the answer as your reply in this same thread.)\n";
 
 }  // namespace hivemind

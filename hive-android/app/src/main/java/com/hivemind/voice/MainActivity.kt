@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var tts: TtsEngine
     private var adapter: RosterAdapter? = null
     private lateinit var api: ApiClient
+    private val approvals = ApprovalDialog()
 
     /** Edge-triggered state announcements (see AgentStateAnnouncer) — on
      *  the selection page there is no session agent, so every agent's
@@ -72,23 +73,8 @@ class MainActivity : Activity() {
         // singleton): VoiceActivity/picker then get instant local voices;
         // state announcements on this screen use it too.
         Thread { tts.initLocal(applicationContext) }.start()
-        // Feature on but permission missing → the grant popup, once per
-        // app start (the Settings toggle also triggers it).
-        if (Prefs.notifyAnnounce(this))
-            NotifyListenerService.ensureGranted(this)
         findViewById<Button>(R.id.settingsButton).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
-        }
-        findViewById<Button>(R.id.agentsButton).apply {
-            setTextColor(getColor(R.color.cyan))
-            compoundDrawables[2]?.mutate()?.setTint(getColor(R.color.cyan))
-        }
-        findViewById<Button>(R.id.inboxButton).apply {
-            setTextColor(getColor(R.color.dim))
-            compoundDrawables[2]?.mutate()?.setTint(getColor(R.color.dim))
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, InboxActivity::class.java))
-            }
         }
         list.setOnItemClickListener { _, _, position, _ ->
             when (val row = adapter?.getItem(position) ?: return@setOnItemClickListener) {
@@ -146,8 +132,8 @@ class MainActivity : Activity() {
                     val roster = api.listAgents()
                     val anns = stateAnnouncer.diff(roster)
                     ui.post {
-                        adapter?.update(roster, workers)
-                        if (adapter == null) loadAgents()
+                        showRoster(roster, workers)
+                        approvals.update(this@MainActivity, api, io, roster.firstOrNull { it.cliStatus.has("approval") })
                         for (ann in anns) {
                             // The agent's OWN voice where one is picked —
                             // you can tell WHO changed state without
@@ -169,6 +155,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showRoster(roster: List<ApiClient.Agent>, workers: List<ApiClient.Worker>) {
+        val current = adapter
+        if (current == null) {
+            adapter = RosterAdapter(roster, workers)
+            list.adapter = adapter
+        } else {
+            current.update(roster, workers)
+        }
+        status.text = if (roster.isEmpty()) "No agents on the hub"
+        else "Tap to talk · long-press for voice"
+    }
+
     private fun loadAgents() {
         status.text = "Loading agents…"
         val api = ApiClient(Prefs.hubUrl(this), Prefs.apiKey(this))
@@ -177,10 +175,7 @@ class MainActivity : Activity() {
                 val workers = api.listWorkers()
                 val roster = api.listAgents()
                 ui.post {
-                    adapter = RosterAdapter(roster, workers)
-                    list.adapter = adapter
-                    status.text = if (roster.isEmpty()) "No agents on the hub"
-                    else "Tap to talk · long-press for voice"
+                    showRoster(roster, workers)
                 }
             } catch (e: Exception) {
                 ui.post {
@@ -214,7 +209,6 @@ class MainActivity : Activity() {
                 }
                 .sortedWith(compareByDescending<Group> { it.online }
                     .thenBy { it.worker })
-            collapsed += groups.filter { !it.online }.map { it.worker }
             rebuildRows()
         }
 
@@ -232,9 +226,7 @@ class MainActivity : Activity() {
                 .map { (w, list) -> Group(w, onlineByName[w] ?: false, list) }
                 .sortedWith(compareByDescending<Group> { it.online }
                     .thenBy { it.worker })
-            // A worker that came back online re-expands; gone workers
-            // stay collapsed.
-            collapsed += groups.filter { !it.online }.map { it.worker }
+            // Auto-collapse only offline groups. Preserve manual choices separately.
             rebuildRows()
             notifyDataSetChanged()
         }
@@ -242,7 +234,7 @@ class MainActivity : Activity() {
         private fun rebuildRows() {
             rows = buildList {
                 for (g in groups) {
-                    val expanded = g.worker !in collapsed
+                    val expanded = g.online && g.worker !in collapsed
                     add(Row.Header(g.worker, g.online, expanded, g.agents.size))
                     if (expanded) {
                         for (a in g.agents) add(Row.AgentRow(a, g.online))
@@ -299,6 +291,10 @@ class MainActivity : Activity() {
             val v = convertView ?: LayoutInflater.from(this@MainActivity)
                 .inflate(R.layout.agent_row, parent, false)
             val a = row.agent
+            v.findViewById<View>(R.id.editAgent).apply {
+                contentDescription = "Edit " + a.name + " settings"
+                setOnClickListener { editProfile(this@MainActivity, api, io, a) { loadAgents() } }
+            }
             val avatar = v.findViewById<ImageView>(R.id.avatarImage)
             avatar.setImageBitmap(Avatars.bitmap(this@MainActivity, a.name, a.avatar))
             // Heartbeat: a working agent's avatar visibly pulses — the

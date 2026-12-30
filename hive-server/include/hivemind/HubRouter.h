@@ -13,11 +13,9 @@
 //   worker online       -> reconcile: agent_spawn for roster agents homed
 //                          there (idempotent - worker dedups by agent id)
 //
-// The hub owns provider/model configuration in llm.db. Each dispatched
-// task carries its resolved llm block through the authenticated worker
-// channel; workers relay it to the agent without a local model registry.
 
 #include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -34,15 +32,6 @@ namespace hivemind { class SecretStore; class ShareStore; }
 class WorkerChannel;
 class ChatService;
 struct RosterAgent;
-class LlmStore;
-
-/// Recent User Inbox messages as a task-frame payload: sender display
-/// name, text, created_at — chronological, capped at kUserInboxWindow.
-/// Agents read it via the read_user_inbox tool (the inbox was write-only
-/// for agents before this; they could message_user but never read back).
-nlohmann::json user_inbox_snapshot(ThreadStore& threads,
-                                   AgentStore& agents,
-                                   int limit = 10);
 
 /// secrets_create op core (unit-testable): validate + store + auto-grant
 /// to the creating agent. Returns {"ok":true,"created":name} or
@@ -87,24 +76,24 @@ public:
     void set_chat_service(ChatService* cs) { chat_ = cs; }
     void set_trigger_store(TriggerStore* store) { triggers_ = store; }
 
-    /// Phase 43: hub-owned LLM registry — dispatch resolves the agent's
-    /// model here and injects the full provider config into the frame.
-    void set_llm_store(LlmStore* s) { llm_ = s; }
 
     /// 2026-10-11 (Plan.md "Agent File Sharing"): share metadata store
     /// for the share_file tool bridge. Setter-injected like chat_/llm_
     /// so existing constructions (tests) keep compiling.
     void set_share_store(hivemind::ShareStore* s) { shares_ = s; }
 
-    /// Dispatch a task to the agent's worker. Returns the task id, or ""
-    /// when the worker is offline (caller marks the live turn failed).
-    /// virtual: tests subclass with a capturing mock (no worker needed).
-    virtual std::string dispatch(const RosterAgent& agent,
-                                 const std::string& thread_id,
-                                 const std::string& text);
 
     /// Send a cancel for every in-flight task of (thread_id) / agent.
-    void cancel_agent(const RosterAgent& agent, const std::string& thread_id);
+    void cancel_agent(const RosterAgent& agent, const std::string& thread_id, const std::string& task = "");
+    virtual bool dispatch_cli(const RosterAgent& agent, const std::string& thread,
+                              const std::string& text, const std::string& task);
+    void recover_worker(const std::string& worker);
+    /// A steer is transient. Never enqueue or automatically retry it.
+    virtual std::string steer(const std::string& worker,const std::string& agent,
+                              const std::string& thread,const std::string& task,const std::string& text);
+    bool answer_approval(const std::string& agent, const std::string& task,
+                         const std::string& id, bool approved);
+    nlohmann::json cli_status(const std::string& agent_id) const;
 
     /// Worker channel frame handler - wire to WorkerChannel::on_frame.
     void on_worker_frame(const std::string& worker,
@@ -167,6 +156,7 @@ public:
     /// container + brain volume persist; a later spawn resumes it).
     void stop_agent(const RosterAgent& agent);
     /// Spawn one agent on its worker; throws if the worker is offline.
+    bool supports_cli(const std::string& worker, const nlohmann::json& profile) const;
     void spawn_agent(const RosterAgent& agent);
     /// Grant/model-change respawn push (Phase 67.2): spawn frames restart
     /// the brain on spec change, so pushing one while the agent is
@@ -198,12 +188,14 @@ private:
     hivemind::SecretStore& secrets_;
     ChatService* chat_ = nullptr;
     TriggerStore* triggers_ = nullptr;
-    LlmStore* llm_ = nullptr;
     hivemind::ShareStore* shares_ = nullptr;
 
+    struct Guidance {
+        std::string worker,agent,task;
+        std::promise<bool> acknowledgement;
+    };
+    std::unordered_map<std::string,Guidance> guidance_;
     mutable std::mutex m_;
-    struct Task { std::string agent_id; std::string worker; };
-    std::unordered_map<std::string, Task> tasks_;       // task_id -> owner
     std::unordered_map<std::string, std::string> states_;  // agent -> state
     // 2026-10-22 (improvements sweep): worker -> last heartbeat. A
     // crashed/partitioned rig sends nothing, so its agents would show
@@ -220,5 +212,6 @@ private:
                        std::string req_id; };
     std::unordered_map<std::string, PendFetch> pend_fetch_;
     void flush_pending_spawns();
+    std::unordered_map<std::string,nlohmann::json> cli_status_;
     uint64_t next_task_ = 1;
 };

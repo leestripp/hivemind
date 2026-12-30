@@ -46,8 +46,6 @@
 #include "hivemind/WorkerChannel.h"
 #include "hivemind/WorkerRouter.h"
 #include "hivemind/routes/WorkerRoutes.h"
-#include "hivemind/routes/ModelRoutes.h"
-#include "hivemind/LlmStore.h"
 #include "hivemind/SecretStore.h"
 #include "hivemind/RoutineStore.h"
 #include "hivemind/TriggerStore.h"
@@ -62,6 +60,8 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <ctime>
 #include <chrono>
 #include <csignal>
@@ -73,6 +73,36 @@ static std::atomic<bool> g_shutdown{false};
 static void on_signal(int) { g_shutdown = true; }
 
 int main(int argc, char* argv[]) {
+    // Offline only. Read exactly one key from a protected pipe before first boot.
+    if (argc >= 2 && std::string_view(argv[1]) == "import-master-key") {
+        if (argc != 2 || isatty(STDIN_FILENO) || !std::getenv("HOME") ||
+            std::getenv("HOME")[0] != '/') {
+            std::cerr << "import-master-key needs an absolute HOME and piped input\n";
+            return 2;
+        }
+        umask(0077);
+        char input[29]{};
+        std::cin.read(input, sizeof input);
+        const auto n = std::cin.gcount();
+        if (!std::cin.eof() || std::cin.bad() ||
+            (n != 27 && !(n == 28 && input[27] == '\n'))) {
+            std::cerr << "Expected a single key\n";
+            return 2;
+        }
+        try {
+            const std::string raw(input, 27);
+            AuthStore store;
+            if (!store.import_master_key(raw)) {
+                std::cerr << "Refusing to replace existing API keys\n";
+                return 1;
+            }
+            std::cout << "Admin key registered\n";
+            return 0;
+        } catch (...) {
+            std::cerr << "Cannot import master key. Check input and service account.\n";
+            return 1;
+        }
+    }
     // Phase 30.1 CLI: worker enrollment is admin-only, done on the server.
     //   hive-server enroll-worker <name>   → prints the raw hmwk_ key ONCE
     //   hive-server revoke-worker <name>
@@ -102,6 +132,7 @@ int main(int argc, char* argv[]) {
               << (sizeof(void*) == 8 ? "0.0.0" : "0.0.0")
               << " starting on " << settings.address << ":" << settings.port << "\n";
 
+    std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGINT,  on_signal);
     std::signal(SIGTERM, on_signal);
 
@@ -134,7 +165,6 @@ int main(int argc, char* argv[]) {
 
     AgentStore agent_store;
     ThreadStore thread_store;
-    thread_store.ensure_user_thread();   // Phase 44: User Inbox always exists
     RoutineStore routine_store;
     TriggerStore trigger_store;
     // 2026-09-23 migration: routine threads were created as kind "dm",
@@ -147,7 +177,6 @@ int main(int argc, char* argv[]) {
     AuthStore auth_store;
     WorkerStore worker_store;
     WorkerTelemetry worker_telemetry;
-    LlmStore llm_store;
     WorkerChannel worker_channel{worker_store,
                                  ServerConfig::instance().worker_ws_port(),
                                  ServerConfig::instance().worker_ws_bind()};
@@ -159,19 +188,13 @@ int main(int argc, char* argv[]) {
     hivemind::SecretStore secret_store;   // hoisted: hub handles secret_req
     HubRouter hub{agent_store, thread_store, worker_channel,
                   routine_store, secret_store};
-    hub.set_llm_store(&llm_store);
     hub.set_trigger_store(&trigger_store);
-    // Phase 66b: durable delivery queue. Boot recovery — wakes left
-    // 'dispatched' by the previous process go back to 'queued' and drain
-    // as agents report ready; terminal rows prune after 7 days.
+    // CLI turns resume from receipts. An interrupted pre-v2 action cannot
+    // safely be run again just because the hub restarted.
     hivemind::DeliveryStore delivery_store;
-    {
-        const int requeued = delivery_store.requeue_orphans();
-        if (requeued > 0)
-            std::fprintf(stderr,
-                "[delivery] boot: %d orphaned wake(s) requeued\n", requeued);
-        delivery_store.prune_terminal_older_than(7);
-    }
+    if (const int n = delivery_store.retire_untracked_dispatches(); n > 0)
+        std::fprintf(stderr, "[delivery] %d interrupted dispatches need review\n", n);
+    delivery_store.prune_terminal_older_than(7);
     // 2026-10-11 (Plan.md "Agent File Sharing"): share metadata store
     // for the share_file tool bridge (blobs stay on the workers).
     hivemind::ShareStore share_store;
@@ -206,6 +229,7 @@ int main(int argc, char* argv[]) {
     worker_channel.on_worker_online = [&hub,
                                        &worker_channel](const std::string& wname) {
         sync_installed_starter_skills(worker_channel, wname);
+        hub.recover_worker(wname);
         hub.reconcile_worker(wname);
     };
     ConnectorStore connector_store;
@@ -305,7 +329,7 @@ int main(int argc, char* argv[]) {
     // retired; /api/graphs/* and /api/hooks/* no longer exist.
     register_roster_routes(server, agent_store, thread_store,
                            hub, chat_service, routine_store, worker_store,
-                           &trigger_store, &llm_store);
+                           &trigger_store);
     register_file_routes(server, thread_store, agent_store,
                          &worker_channel);
     register_connector_routes(server, connector_store, secret_store);
@@ -313,7 +337,6 @@ int main(int argc, char* argv[]) {
     register_key_routes(server, auth_store);
     register_worker_routes(server, worker_store, worker_channel);
     register_migration_routes(server, migration_service);
-    register_model_routes(server, llm_store);
     register_config_routes(server);
     register_routine_routes(server, routine_store, agent_store,
                             thread_store, chat_service);

@@ -55,28 +55,12 @@ TEST_SUITE("ToolDefinitions") {
 
         // Check for core tools we expect
         bool has_execute_bash = false;
-        bool has_tell_user = false;
-        bool has_stop = false;
-        bool has_set_status = false;
 
         for (const auto& name : tool_names) {
             if (name == "execute_bash") has_execute_bash = true;
-            if (name == "tell_user") has_tell_user = true;
-            if (name == "stop") has_stop = true;
-            if (name == "set_status") has_set_status = true;
         }
 
         CHECK(has_execute_bash);
-        CHECK(has_tell_user);
-        CHECK(has_stop);
-        CHECK(has_set_status);
-
-        // §COMPRESS-TOOL (2026-08-14): compress_context is back as a
-        // model-facing tool. It only SCHEDULES compression — the actual
-        // work runs at the cycle-boundary checkpoint, same path as the
-        // 90% threshold and Agent::compress_context() triggers.
-        CHECK(std::find(tool_names.begin(), tool_names.end(), "compress_context") != tool_names.end());
-
         // §PDF-CORE (2026-08-31): read_pdf is a built-in again
         // (poppler-cpp is a REQUIRED dependency of the library build).
         CHECK(std::find(tool_names.begin(), tool_names.end(), "read_pdf") != tool_names.end());
@@ -178,26 +162,6 @@ TEST_SUITE("ToolDefinitions") {
         CHECK(hive::browser_detail::timeout_seconds(json::object(), 150) == 150);
     }
 
-    TEST_CASE("compress_context tool definition is well-formed (§COMPRESS-TOOL)") {
-        std::string defs = ToolHandler::get_tool_definitions();
-        json parsed = json::parse(defs);
-
-        bool found = false;
-        for (const auto& item : parsed) {
-            if (item["function"]["name"] != "compress_context") continue;
-            found = true;
-            const json& func = item["function"];
-            CHECK(!func["description"].get<std::string>().empty());
-            REQUIRE(func.contains("parameters"));
-            CHECK(func["parameters"]["type"] == "object");
-            REQUIRE(func["parameters"]["properties"].contains("reason"));
-            CHECK(func["parameters"]["properties"]["reason"]["type"] == "string");
-            REQUIRE(func["parameters"].contains("required"));
-            CHECK(func["parameters"]["required"] == json::array({"reason"}));
-        }
-        CHECK(found);
-    }
-
     TEST_CASE("get_tool_definitions_filtered excludes specified tools") {
         std::string all_defs = ToolHandler::get_tool_definitions();
         json all_parsed = json::parse(all_defs);
@@ -220,7 +184,7 @@ TEST_SUITE("ToolDefinitions") {
     
     TEST_CASE("get_tool_definitions_filtered with multiple exclusions") {
         std::string filtered_defs = ToolHandler::get_tool_definitions_filtered({
-            "execute_bash", "tell_user", "compress_context"
+            "execute_bash", "remember", "brain"
         });
         json filtered = json::parse(filtered_defs);
 
@@ -232,8 +196,8 @@ TEST_SUITE("ToolDefinitions") {
         }
 
         CHECK(std::find(names.begin(), names.end(), "execute_bash") == names.end());
-        CHECK(std::find(names.begin(), names.end(), "tell_user") == names.end());
-        CHECK(std::find(names.begin(), names.end(), "compress_context") == names.end());
+        CHECK(std::find(names.begin(), names.end(), "remember") == names.end());
+        CHECK(std::find(names.begin(), names.end(), "brain") == names.end());
     }
 
     TEST_CASE("discover_skills reports the skill directories (§SKILL-DIRS)") {
@@ -290,64 +254,5 @@ TEST_SUITE("ToolDefinitions") {
     CHECK(saw_project);
 }
 
-// §LIST-TOOLS (2026-09-20): ground-truth tool introspection.
-TEST_CASE("list_tools is registered and reports the live registry") {
-    auto factory = ToolHandler::get_tool_factory();
-    REQUIRE(factory != nullptr);
-    CHECK(factory->has_tool("list_tools"));
 
-    FileIO file_io(".");
-    const json result = factory->execute_tool("list_tools", json::object(), file_io);
-    REQUIRE(result["status"] == "success");
-    REQUIRE(result.contains("tools"));
-    REQUIRE(result["tools"].is_array());
-    CHECK(result["count"].get<size_t>() == result["tools"].size());
-
-    // It must list itself plus the well-known core tools.
-    std::vector<std::string> names;
-    for (const auto& t : result["tools"]) {
-        REQUIRE(t.contains("name"));
-        names.push_back(t["name"].get<std::string>());
-    }
-    const auto has = [&](const char* n) {
-        return std::find(names.begin(), names.end(), n) != names.end();
-    };
-    CHECK(has("list_tools"));
-    CHECK(has("execute_bash"));
-    CHECK(has("tell_user"));
-    CHECK(has("stop"));
-
-    // Unfiltered call: nothing reported disabled.
-    CHECK(!result.contains("disabled_by_host"));
-}
-
-TEST_CASE("list_tools honours the per-agent ToolFilter via execute_tool(filter)") {
-    auto factory = ToolHandler::get_tool_factory();
-    REQUIRE(factory != nullptr);
-
-    ToolFilter filter;
-    filter.disabled_tools.insert("execute_bash");
-
-    FileIO file_io(".");
-    const json result = factory->execute_tool("list_tools", json::object(),
-                                              file_io, nullptr, filter);
-    REQUIRE(result["status"] == "success");
-
-    std::vector<std::string> names;
-    for (const auto& t : result["tools"]) {
-        names.push_back(t["name"].get<std::string>());
-    }
-    CHECK(std::find(names.begin(), names.end(), "execute_bash") == names.end());
-    CHECK(std::find(names.begin(), names.end(), "tell_user") != names.end());
-
-    REQUIRE(result.contains("disabled_by_host"));
-    const auto& disabled = result["disabled_by_host"];
-    CHECK(std::find(disabled.begin(), disabled.end(), "execute_bash") != disabled.end());
-
-    // And the filter still blocks direct execution of the disabled tool.
-    const json blocked = factory->execute_tool("execute_bash", json::object(),
-                                               file_io, nullptr, filter);
-    CHECK(blocked["status"] == "error");
-}
-
-} // TEST_SUITE("ToolDefinitions")
+} // TEST_SUITE

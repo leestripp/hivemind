@@ -1,9 +1,3 @@
-// test_fleet - Phase B standalone harness: drives hwfleet::Fleet directly
-// (no server, no channel). Spawns one agent container, sends a task over
-// the NDJSON session, expects a message event containing the exact reply.
-//
-// Env required: HIVE_TEST_API_KEY (kimi key), optional HIVE_TEST_MODEL.
-// Run from the REPO ROOT (image build context convention).
 
 #include "../src/fleet.h"
 #include "../src/runner.h"
@@ -41,7 +35,7 @@ int main() {
     // identical re-spawn no-ops, any env-affecting change restarts.
     {
         hwfleet::AgentSpec a;
-        a.id = "agent-1"; a.name = "Bee"; a.model = "kimi-for-coding";
+        a.id = "agent-1"; a.name = "Bee"; a.cli = {{"engine","kimi"}};
         a.secret_env = "HIVE_SECRET_ONE=abc\n";
         hwfleet::AgentSpec b = a;
         assert(a == b);                          // copy is identical
@@ -51,7 +45,7 @@ int main() {
         b.mcp_servers = json::array({{"command","x"}});
         assert(a != b);                          // mcp change -> restart
         b = a;
-        b.temperature = 0.5;
+        b.cli["approval"] = "manual";
         assert(a != b);                          // tuning change -> restart
         b = a;
         b.memory = "32g";
@@ -188,105 +182,11 @@ int main() {
         std::cout << "test_fleet: bare-metal host-port rejection OK\n";
     }
 
-    // Phase 65b: a task queued while the exec is down must not wedge its
-    // hub-side turn when the process is stopped — stop() fails pending
-    // task frames with a synthetic error "message" event (regression:
-    // 2026-09-25 PA wedge, exec died mid-turn and the hub turn stuck).
-    {
-        std::vector<json> events;
-        hwfleet::AgentSpec ws;
-        ws.id = "wedgebee"; ws.name = "WedgeBee";
-        hwfleet::AgentProcess proc(
-            ws, [&](const std::string&, const json& ev) {
-                events.push_back(ev);
-            });
-        // stdin down (never started): both frames land in pending_.
-        proc.send({{"op","task"},{"id","tw1"},{"thread_id","thw"},
-                   {"text","hi"}});
-        proc.send({{"op","cancel"}});   // non-task frame: queued, not failed
-        proc.stop();                    // never started: fast path, no child
-        assert(events.size() == 1);     // only the task frame fails
-        assert(events[0].value("ev","") == "message");
-        assert(events[0].value("task","") == "tw1");
-        assert(events[0].value("thread_id","") == "thw");
-        assert(events[0].value("body","x").empty());
-        assert(!events[0].value("error","").empty());
-        std::cout << "test_fleet: pending-task fail-on-stop OK\n";
-    }
-
-    // (Phase 43: resolve_model + model-registry ops moved to the hub's
-    // LlmStore — tested by test_llmstore.)
-
-    const char* key = std::getenv("HIVE_TEST_API_KEY");
-    // 77 = ctest SKIP_RETURN_CODE: pure tests above already ran; the
-    // container half needs a live Kimi key and is skipped under ctest.
-    if (!key || !*key) { std::cerr << "HIVE_TEST_API_KEY required (skipping container half)\n"; return 77; }
-
-    // secrets.json for resolve_api_key()
-    system("mkdir -p ~/.local/share/hive-worker");
-    {
-        std::string path = std::string(std::getenv("HOME"))
-                         + "/.local/share/hive-worker/secrets.json";
-        FILE* f = fopen(path.c_str(), "w");
-        fprintf(f, "{\"kimi\":\"%s\"}\n", key);
-        fclose(f);
-        chmod(path.c_str(), 0600);
-    }
-
-    std::mutex m; std::condition_variable cv;
-    json message; int deltas = 0; bool ready = false;
-
-    hwfleet::Fleet fleet([&](const std::string& aid, const json& ev) {
-        std::lock_guard<std::mutex> lk(m);
-        const std::string k = ev.value("ev","");
-        std::cerr << "[ev " << aid << "] " << k << "\n";
-        if (k == "ready") ready = true;
-        else if (k == "delta") ++deltas;
-        else if (k == "message") { message = ev; cv.notify_all(); }
-        else if (k == "status" || k == "error")
-            std::cerr << "  " << ev.dump() << "\n";
-    });
-
     hwfleet::AgentSpec spec;
-    spec.id            = "testbee1";
-    spec.name          = "TestBee";
-    spec.model         = "kimi-for-coding";
-    spec.api_host      = "https://api.kimi.com";
-    spec.chat_endpoint = "/coding/v1/chat/completions";
-    spec.provider      = "kimi";
-    spec.max_context   = 256000;
-    spec.temperature   = 1.0;
-
-    try { fleet.spawn(spec); }
-    catch (const std::exception& e) {
-        std::cerr << "spawn failed: " << e.what() << "\n"; return 1;
-    }
-
-    // wait for ready
-    {
-        std::unique_lock<std::mutex> lk(m);
-        if (!cv.wait_for(lk, std::chrono::seconds(90), [&]{ return ready; })) {
-            std::cerr << "FAIL: no ready event\n"; return 1;
-        }
-    }
-    fleet.send_to("testbee1", {{"op","task"},{"id","t1"},
-        {"text","Reply with exactly: FLEET ALIVE"},{"thread_id","th1"}});
-
-    {
-        std::unique_lock<std::mutex> lk(m);
-        if (!cv.wait_for(lk, std::chrono::seconds(180),
-                         [&]{ return !message.is_null(); })) {
-            std::cerr << "FAIL: no message event\n"; return 1;
-        }
-    }
-    const std::string body = message.value("body","");
-    std::cerr << "message: " << body.substr(0,120) << "\n";
-    std::cerr << "deltas: " << deltas << "\n";
-    fleet.stop("testbee1");
-
-    if (body.find("FLEET ALIVE") == std::string::npos) {
-        std::cerr << "FAIL: body mismatch\n"; return 1;
-    }
-    std::cout << "PASS\n";
+    spec.id = "offline";
+    spec.cli = {{"engine","codex"}};
+    hwfleet::AgentProcess proc(spec, [](auto&, auto&) { assert(false); });
+    assert(!proc.send({{"op","task"},{"id","cli-1"},{"cli",spec.cli}}));
+    assert(!proc.send({{"op","task"},{"id","old"}}));
     return 0;
 }

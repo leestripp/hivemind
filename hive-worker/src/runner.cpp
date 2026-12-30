@@ -733,6 +733,27 @@ bool network_mode_differs(const std::string& cname,
     return *actual != desired;
 }
 
+// Only the locally selected agent may access the desktop. Bind a private
+// directory of socket links so re-login can replace the individual sockets.
+static void add_desktop_session(std::vector<std::string>& args, const std::string& agent) {
+    const auto* selected = std::getenv("HIVE_DESKTOP_AGENT");
+    if (!selected || agent.empty() || agent != selected) return;
+    const auto* runtime = std::getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !fs::path(runtime).is_absolute())
+        throw std::runtime_error("Missing desktop runtime");
+    const auto dir = fs::path(runtime) / "hive-desktop";
+    struct stat st{};
+    if (lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0077) != 0)
+        throw std::runtime_error("Missing or unsafe desktop socket directory");
+    args.insert(args.end(), {"-v", dir.string() + ":/run/hive-desktop:ro",
+                             "-e", "XDG_RUNTIME_DIR=/run/hive-desktop",
+                             "-e", "WAYLAND_DISPLAY=wayland-0",
+                             "-e", "PIPEWIRE_RUNTIME_DIR=/run/hive-desktop",
+                             "-e", "PIPEWIRE_REMOTE=pipewire-0",
+                             "-e", "PULSE_SERVER=unix:/run/hive-desktop/pulse-native"});
+}
+
 void ensure_container(const std::string& agent, std::string image,
                       bool gpu, const std::string& memory, double cpus,
                       const hivemind::HostTcpPorts* host_tcp_ports) {
@@ -833,6 +854,7 @@ void ensure_container(const std::string& agent, std::string image,
     // Preserve the droplet's self-hosted-apex hairpin route on every recreate.
     if (self_hosted_apex())
         args.insert(args.end(), {"--add-host", "leestrippai.com:host-gateway"});
+    add_desktop_session(args, agent);
     args.insert(args.end(), {"-v", ws.string() + ":/workspace",
                        "-v", home.string() + ":/home/hive:U",
                        "-w", "/workspace", image});
@@ -1116,6 +1138,7 @@ ScreenResult screen_ctl(const std::string& agent, const std::string& action,
             cargs.insert(cargs.end(), {"--device", "/dev/kfd",
                                        "--device", "/dev/dri",
                                        "--group-add", "keep-groups"});
+        add_desktop_session(cargs, agent);
         // Pasta hairpin fix — MUST match ensure_container: a screen-path
         // recreate without this silently drops the apex hosts entry and
         // searxng/hub become unreachable in-container (2026-09-27 PA

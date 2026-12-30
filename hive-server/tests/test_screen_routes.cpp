@@ -47,7 +47,7 @@ int main() {
 
     AgentStore agents{tmp / "agents.db"};
     AuthStore auth{tmp / "auth.db"};
-    auto agent = agents.create_agent("Screener", "coder", "", "host");
+    auto agent = agents.create_agent("Screener", "coder", "host");
     const std::string aid = agent.id;
     const std::string admin_key = auth.create_key("test-admin", "admin");
     const std::string read_key  = auth.create_key("test-read", "read");

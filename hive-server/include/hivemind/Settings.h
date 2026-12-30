@@ -12,7 +12,7 @@
  * ~/.codemax/settings/settings.json (read-only).
  */
 struct Settings {
-    std::string address = "0.0.0.0";
+    std::string address = "127.0.0.1";
     int port = 8421;
 };
 

@@ -34,3 +34,7 @@ Referenced in-app as GTK resources at
 `/com/hivemind/client/avatars/<name>.svg`; `auto_avatar()` assigns agents a
 stable face by name-hash, and the settings avatar pickers show the grid
 (bees first).
+
+The roster avatar belongs to the teammate across CLI engine changes.
+Keep names in sync with [Android's bundled rasters](../../../hive-android/README.md#avatars)
+when changing the set.
