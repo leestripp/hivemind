@@ -94,7 +94,10 @@ playback cancels the turn and starts a fresh recording. See the
   even on cold start. If a request fails the app reports an error.
   The agent starts speaking from its first sentence. Chunks are cut
   only at safe sentence boundaries (the still-growing tail is never
-  read mid-word). The hub adds voice guidance to the prompt and the app
+  read mid-word). When the saved answer arrives, Android matches it
+  against speech already queued, including answers that followed a live
+  progress update. Only the unheard remainder goes to Kokoro. The hub
+  adds voice guidance to the prompt and the app
   sanitizes replies for speech. Text and voice share the same thread.
   Use **Send** for a queued turn or **Steer** for guidance on a live one.
 - **Per-agent voices** — long-press an agent card for the 28 English

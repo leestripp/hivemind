@@ -12,6 +12,29 @@ package com.hivemind.voice
  * reads badly aloud gets cleaned before hitting Kokoro.
  */
 object SpeechText {
+    /**
+     * Length of the saved answer already queued from the live stream.
+     * The stream may start with progress updates absent from the saved reply.
+     * As on desktop, match a whole answer anywhere, or its longest prefix
+     * ending at the playback cursor. KMP keeps repeated fragments linear.
+     */
+    fun finalNarrationCredit(final: String, live: String): Int {
+        if (final.isEmpty() || live.isEmpty()) return 0
+        val fallback = IntArray(final.length)
+        var matched = 0
+        for (i in 1 until final.length) {
+            while (matched > 0 && final[i] != final[matched]) matched = fallback[matched - 1]
+            if (final[i] == final[matched]) matched++
+            fallback[i] = matched
+        }
+        matched = 0
+        for (ch in live) {
+            while (matched > 0 && ch != final[matched]) matched = fallback[matched - 1]
+            if (ch == final[matched]) matched++
+            if (matched == final.length) return matched
+        }
+        return matched
+    }
 
     /** Make an agent reply safe for Kokoro. */
     fun forSpeech(text: String): String {

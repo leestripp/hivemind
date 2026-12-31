@@ -603,7 +603,7 @@ class VoiceActivity : Activity() {
                     for (m in api.messagesAfter(threadId, lastMessageId)) {
                         lastMessageId = m.id
                         dmConsumed = true
-                        if (m.senderKind == "agent" && m.body.isNotBlank()) {
+                        if (m.hasSpokenReply()) {
                             // Accumulate into the turn's final text and speak
                             // only the unheard tail (credited against the live
                             // narration). Per-message credit — never re-reads
@@ -823,7 +823,7 @@ class VoiceActivity : Activity() {
                     var appended = false
                     for (m in api.messagesAfter(threadId, lastMessageId)) {
                         lastMessageId = m.id
-                        if (m.senderKind == "agent" && m.body.isNotBlank()) {
+                        if (m.hasSpokenReply()) {
                             if (finalReply.isNotEmpty()) finalReply.append(' ')
                             finalReply.append(m.body.trim())
                             appended = true
@@ -964,6 +964,12 @@ class VoiceActivity : Activity() {
      * spoken (the tail may be mid-sentence and still change); [flush]
      * speaks the remainder once the turn is done.
      */
+    // An attachment placeholder isn't narrated and mustn't shift the
+    // beginning of the saved answer away from the live text.
+    private fun ApiClient.Message.hasSpokenReply(): Boolean =
+        senderKind == "agent" && body.isNotBlank() &&
+            !(attachments.length() > 0 && body.trim() == "*(attached a file)*")
+
     /** The not-yet-heard tail of the turn's accumulated final messages.
      *  Credits everything the live feed already queued (narratedLive) and
      *  everything a previous pass spoke (finalCredit); advances the credit
@@ -971,8 +977,7 @@ class VoiceActivity : Activity() {
     private fun unheardFinalTail(): String {
         val ft = finalReply.toString()
         if (ft.isEmpty()) return ""
-        var credit = ft.commonPrefixWith(narratedLive).length
-        if (credit < finalCredit) credit = finalCredit
+        val credit = maxOf(finalCredit, SpeechText.finalNarrationCredit(ft, narratedLive))
         finalCredit = ft.length
         return if (credit < ft.length) ft.substring(credit).trim() else ""
     }

@@ -71,6 +71,16 @@ adb shell am instrument -w -e check usage com.hivemind.voice.test/com.hivemind.v
 Use `-e check playback` in place of `-e check usage` for a silent
 AudioTrack check covering holds, queued playback, interruption and restart.
 
+For the duplicate narration regression, set `AGENT_ID` to an idle test
+agent's UUID. The test opens the DM and marks it read. It injects local
+progress and a complete reply, holds the speech queue and then supplies
+the saved reply. Expect `queued live=1 after final=1`. It sends no chat
+message and discards the test audio before playback.
+
+```sh
+adb shell am instrument -w -e narrationAgent "$AGENT_ID" com.hivemind.voice.test/com.hivemind.voice.KokoroSmokeTest
+```
+
 For an audible animation check on an idle, configured test account, set
 `AGENT_ID` to the target agent UUID. This opens and marks the DM read,
 speaks a fixed local phrase and measures the rendered ring on the GL

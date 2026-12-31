@@ -16,6 +16,7 @@ class KokoroSmokeTest : Instrumentation() {
     private var silentPlayback = false
     private var thread: String? = null
     private var usageOnly = false
+    private var narrationAgent: String? = null
     private var haloAgent: String? = null
 
     override fun onCreate(arguments: Bundle?) {
@@ -24,6 +25,7 @@ class KokoroSmokeTest : Instrumentation() {
         videoPath = arguments?.getString("videoPath")
         videoWorker = arguments?.getString("videoWorker")
         thread = arguments?.getString("imageThread")
+        narrationAgent = arguments?.getString("narrationAgent")
         haloAgent = arguments?.getString("haloAgent")
         silentPlayback = arguments?.getString("check") == "playback"
         usageOnly = arguments?.getString("check") == "usage"
@@ -32,7 +34,7 @@ class KokoroSmokeTest : Instrumentation() {
     }
 
     override fun onStart() {
-        if (sharePath != null || videoPath != null || usageOnly || silentPlayback || haloAgent != null || thread != null) {
+        if (narrationAgent != null || sharePath != null || videoPath != null || usageOnly || silentPlayback || haloAgent != null || thread != null) {
             var outcome = Result.failure<String>(IllegalStateException())
             val agent = haloAgent
             if (sharePath != null) outcome = runCatching {
@@ -43,6 +45,7 @@ class KokoroSmokeTest : Instrumentation() {
             }
             else if (thread != null) outcome = runCatching { checkImageThread(requireNotNull(thread)) }
             else if (silentPlayback) outcome = runCatching { checkPlayback(targetContext) }
+            else if (narrationAgent != null) outcome = runCatching { checkNarration(requireNotNull(narrationAgent)) }
             else if (agent != null) outcome = runCatching { checkHalo(agent) }
             else runOnMainSync { outcome = runCatching { checkUsageLayout(targetContext) } }
             finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
