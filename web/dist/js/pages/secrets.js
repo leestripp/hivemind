@@ -1,23 +1,24 @@
-// js/pages/secrets.js — Phase 15 secret broker management, typed secrets.
-// Types: api_key (HIVE_SECRET_<NAME>), login (_USER/_PASS/_URL env vars),
-// note (multiline text, newlines escaped in env). Values are WRITE-ONLY:
-// the API never returns them. Granted secrets reach agents as env vars at
-// container-exec time — never through the LLM context.
+// Broker metadata and grants. CLI subprocesses never receive raw credentials.
 import { API } from '../api.js';
-import { $, esc } from '../util.js';
+import { $, esc, notifyError } from '../util.js';
 
 let secrets = [];
 let agents = [];
 
 // ── data ──────────────────────────────────────────────────────────────
 async function loadAll() {
+  $('secrets-add').disabled = true;
+  $('secrets-tbody').innerHTML = '<tr><td colspan="4" class="muted">Loading secrets…</td></tr>';
   const [s, a] = await Promise.all([
     API.get('/api/secrets'),
     API.get('/api/agents'),
   ]);
-  secrets = s.secrets || [];
-  agents = a.agents || [];
+  if (!Array.isArray(s?.secrets) || !Array.isArray(a?.agents))
+    throw new Error('Invalid broker response');
+  secrets = s.secrets;
+  agents = a.agents;
   renderSecrets();
+  $('secrets-add').disabled = false;
 }
 
 // ── presentation helpers ──────────────────────────────────────────────
@@ -27,17 +28,6 @@ const TYPE_BADGE = {
   note:    '📝 note',
 };
 
-function deliveryHint(s) {
-  const env = 'HIVE_SECRET_' + s.name.toUpperCase();
-  if (s.source) return esc(s.source);
-  if (s.type === 'login') {
-    const bits = [env + '_USER', env + '_PASS'];
-    if (s.url) bits.push(env + '_URL');
-    return esc(bits.join(' · '));
-  }
-  return esc(env);
-}
-
 function metaLine(s) {
   if (s.type === 'login') {
     const parts = [];
@@ -45,8 +35,7 @@ function metaLine(s) {
     if (s.url) parts.push(s.url);
     return parts.length ? `<br><span class="muted" style="font-size:11px">${esc(parts.join(' — '))}</span>` : '';
   }
-  if (s.type === 'note')
-    return '<br><span class="muted" style="font-size:11px">multiline note (newlines escaped in env)</span>';
+  if (s.source) return '<br><span class="muted">' + esc(s.source) + '</span>';
   return '';
 }
 
@@ -71,7 +60,7 @@ function renderSecrets() {
       ? ' <span class="badge" title="External vault reference — value fetched at use, never stored">↗ vault</span>'
       : ` <span class="badge">${TYPE_BADGE[s.type] || '🔑 api key'}</span>`;
     tr.innerHTML = `
-      <td><strong>${esc(s.name)}</strong>${badge}${metaLine(s)}<br><span class="muted" style="font-size:11px">${deliveryHint(s)}</span></td>
+      <td><strong>${esc(s.name)}</strong>${badge}${metaLine(s)}</td>
       <td class="muted">${esc(s.created_at || '—')}</td>
       <td>${chips || '<span class="muted">no agents</span>'}</td>
       <td class="row-actions">
@@ -84,7 +73,10 @@ function renderSecrets() {
 
 // ── modals ────────────────────────────────────────────────────────────
 function openModal(id)  { $(id).classList.remove('hidden'); }
-function closeModal(id) { $(id).classList.add('hidden'); }
+function closeModal(id) {
+  $(id).classList.add('hidden');
+  $('secret-form').reset();
+}
 
 function syncSecretFormRows() {
   const ext = $('secret-kind').value === 'external';
@@ -158,8 +150,8 @@ export function initSecrets() {
           { name: body.name, granted: true });
       }
       closeModal('secret-modal');
-      await loadAll();
-    } catch (err) { alert(err.message); }
+      await enterSecrets();
+    } catch (err) { if (!err.status) notifyError('Could not save the secret. Check the broker before trying again.'); }
   });
 
   document.querySelectorAll('#secret-modal [data-close]').forEach(b =>
@@ -177,9 +169,30 @@ export function initSecrets() {
         await API.post('/api/agents/' + b.dataset.agent + '/secrets',
           { name: b.dataset.secret, granted: !on });
       }
-      await loadAll();
-    } catch (err) { alert(err.message); }
+      await enterSecrets();
+    } catch (err) { if (!err.status) notifyError('Could not update the broker. Reload Secrets to check the result.'); }
   });
 }
 
-export function enterSecrets() { loadAll().catch(e => alert(e.message)); }
+export async function enterSecrets() {
+  try {
+    await loadAll();
+  } catch (err) {
+    const tbody = $('secrets-tbody');
+    tbody.innerHTML = '<tr><td colspan="4" role="status"></td></tr>';
+    const cell = tbody.querySelector('td');
+    if (err.status === 401) {
+      cell.textContent = 'Sign in to view secrets.';
+      return;
+    }
+    const admin = err.status === 403;
+    cell.textContent = admin
+      ? 'You’re signed in, but only an admin key can open Secrets. '
+      : 'Could not load secrets. Check the connection and try again. ';
+    const action = document.createElement('button');
+    action.className = 'btn btn-small';
+    action.textContent = admin ? 'Change key' : 'Retry';
+    action.onclick = admin ? () => $('change-key').click() : enterSecrets;
+    cell.appendChild(action);
+  }
+}

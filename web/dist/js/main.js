@@ -1,12 +1,13 @@
 // js/main.js — boot + page router. Agents is the default landing page.
 import { $ } from './util.js';
+import { API } from './api.js';
 import { enterAgents, leaveAgents, initAgents } from './pages/agents.js?v=20261230d';
 import { enterSettings, initSettings } from './pages/settings.js?v=20261230c';
 import { enterKeys, initKeys } from './pages/keys.js';
 import { enterTasks, initTasks } from './pages/tasks.js';
 import { enterSkills, initSkills } from './pages/skills.js';
-import { enterSecrets, initSecrets } from './pages/secrets.js';
-import { enterFiles, initFiles } from './pages/files.js';
+import { enterSecrets, initSecrets } from './pages/secrets.js?v=20261231b';
+import { enterFiles, initFiles } from './pages/files.js?v=20261231b';
 import { enterWorkers, leaveWorkers, initWorkers } from './pages/workers.js?v=20261230c';
 import { enterSystem, leaveSystem, initSystem } from './pages/system.js';
 import { getTheme } from './util.js';
@@ -45,7 +46,54 @@ initSkills();
 initFiles();
 initSecrets();
 initSettings();
-showPage((location.hash || '').replace('#/', '') || 'agents');
+
+const signin = $('signin');
+const keyInput = $('signin-key');
+const cancel = $('signin-cancel');
+const submit = $('signin-submit');
+function requestKey(message, optional = false) {
+  if (!optional) {
+    leaveAgents();
+    leaveWorkers();
+    leaveSystem();
+  }
+  cancel.hidden = !optional;
+  $('signin-info').textContent = message;
+  $('signin-error').textContent = '';
+  if (!signin.open) {
+    keyInput.value = '';
+    signin.showModal();
+  }
+  keyInput.focus();
+}
+API.onUnauthorized = () => requestKey(
+  'HiveMind rejected the saved API key. It may be invalid or revoked. Enter a valid key to return to this page.');
+$('change-key').onclick = () => requestKey('Use a different key to access this dashboard.', true);
+cancel.onclick = () => signin.close();
+signin.oncancel = event => {
+  if (cancel.hidden || submit.disabled) event.preventDefault();
+};
+signin.onclose = () => { keyInput.value = ''; };
+$('signin-form').onsubmit = async event => {
+  event.preventDefault();
+  if (submit.disabled) return;
+  submit.disabled = cancel.disabled = keyInput.disabled = true;
+  $('signin-error').textContent = '';
+  try {
+    await API.signIn(keyInput.value);
+    keyInput.value = '';
+    location.reload(); // Keep the page hash, discard data from the previous identity.
+  } catch (err) {
+    $('signin-error').textContent = err.status === 401
+      ? 'HiveMind did not accept that key. Check the key or ask your administrator for a valid one.'
+      : 'Could not verify or save the key. Check your connection and browser storage, then try again.';
+    submit.disabled = cancel.disabled = keyInput.disabled = false;
+    keyInput.focus();
+    keyInput.select();
+  }
+};
+if (API.getKey()) showPage((location.hash || '').replace('#/', '') || 'agents');
+else requestKey('Enter your HiveMind API key to open the dashboard.');
 
 // ── Responsive tables: copy each column's <th> text onto its <td> as
 // data-label, so the ≤760px card layout can show "Label: value" rows.

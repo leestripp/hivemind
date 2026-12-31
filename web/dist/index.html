@@ -4,16 +4,32 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>HiveMind</title>
-<link rel="stylesheet" href="css/base.css?v=20261026a">
+<link rel="stylesheet" href="css/base.css?v=20261231b">
   <link rel="stylesheet" href="css/settings.css?v=20261004a">
 </head>
 <body>
+<dialog id="signin" class="modal-panel" aria-labelledby="signin-title">
+  <div class="modal-head"><h3 id="signin-title">Sign in to HiveMind</h3></div>
+  <form id="signin-form" method="dialog">
+    <p id="signin-info"></p>
+    <label for="signin-key">HiveMind API key
+      <input id="signin-key" type="password" autocomplete="off" spellcheck="false" required autofocus>
+    </label>
+    <p class="muted">This browser saves the key after verification. Secrets requires an admin key.</p>
+    <div class="form-err" role="alert" id="signin-error"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="signin-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="signin-submit">Sign in</button>
+    </div>
+  </form>
+</dialog>
 <div class="app">
 
   <header class="toolbar">
     <div class="brand">⚡ HiveMind</div>
     <div class="brand-sub">agent server</div>
     <div class="spacer"></div>
+    <button class="btn btn-small" id="change-key">Change key</button>
   </header>
 
   <nav class="activity-bar">
@@ -179,17 +195,15 @@
         <div>
           <h2>🔒 Secrets</h2>
           <p class="muted">
-            The secret broker — credentials agents need at runtime, delivered
-            <em>without</em> entering the LLM context. Values are write-only
-            (AES-256-GCM at rest); toggle a chip to grant a secret to an agent —
-            it appears as <code>HIVE_SECRET_&lt;NAME&gt;</code> in its container
-            exec environment. Rotation = delete + re-add.
+            Select an agent to grant or revoke access. CLI agents can list granted
+            names. Only supported integrations can use the credentials.
+            This page never displays saved values.
           </p>
         </div>
       </div>
       <div class="section-head">
         <h3>Broker</h3>
-        <button id="secrets-add" class="btn">+ Add Secret</button>
+        <button id="secrets-add" class="btn" disabled>+ Add Secret</button>
       </div>
       <table class="kv-table">
         <thead><tr><th>Name</th><th>Created</th><th>Granted to</th><th></th></tr></thead>
@@ -290,7 +304,7 @@
       <form id="secret-form">
         <label>Name
           <input name="name" required placeholder="OPENAI_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*"
-                 title="Letters, digits, underscore — used as HIVE_SECRET_&lt;NAME&gt;">
+                 maxlength="64" title="Start with a letter or underscore. Use letters, digits and underscores.">
         </label>
         <label>Storage
           <select name="kind" id="secret-kind">
@@ -318,7 +332,7 @@
           <input name="url" placeholder="https://github.com/login" autocomplete="off" spellcheck="false">
         </label>
         <label id="secret-text-row" class="hidden">Note text (write-only — never shown again)
-          <textarea name="text" rows="4" placeholder="Multiline OK — delivered to granted agents as HIVE_SECRET_&lt;NAME&gt; (newlines escaped)"></textarea>
+          <textarea name="text" rows="4" placeholder="Multiline text"></textarea>
         </label>
         <label id="secret-source-row" class="hidden">Vault reference
           <input name="source" placeholder="pass:work/token  or  op://Vault/Item/field"
@@ -488,7 +502,7 @@
 </div>
 
 
-<script type="module" src="js/main.js?v=20261231a"></script>
+<script type="module" src="js/main.js?v=20261231b"></script>
   <div id="task-modal" class="modal-overlay hidden">
     <div class="modal-panel">
       <div class="modal-head"><h3>Add Task</h3><button class="icon-btn" data-close title="Close">✕</button></div>

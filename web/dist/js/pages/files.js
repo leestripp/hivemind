@@ -107,10 +107,8 @@ function renderRows() {
 async function download(rel, name) {
   // Authenticated fetch → blob → object-URL download (window.open would
   // lose the bearer header).
-  const r = await fetch('/api/files/download?path=' + encodeURIComponent(rel) +
-    (worker ? '&worker=' + encodeURIComponent(worker) : ''), {
-    headers: { 'Authorization': 'Bearer ' + API.getKey() },
-  });
+  const r = await API.authFetch('/api/files/download?path=' + encodeURIComponent(rel) +
+    (worker ? '&worker=' + encodeURIComponent(worker) : ''));
   if (!r.ok) throw new Error('download failed: HTTP ' + r.status);
   const blob = await r.blob();
   const a = document.createElement('a');
@@ -154,7 +152,7 @@ export function initFiles() {
       e.preventDefault();
       const rel = dl.dataset.dl;
       download(rel, rel.split('/').pop())
-        .catch(err => alert(err.message));
+        .catch(err => { if (err.status !== 401) alert(err.message); });
     }
   });
 }

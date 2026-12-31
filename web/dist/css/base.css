@@ -244,6 +244,9 @@ select.btn:focus { outline: none; border-color: #88c0d0; }
   display: flex; align-items: center; justify-content: center;
 }
 .modal-overlay.hidden, .hidden { display: none !important; }
+#signin { margin: auto; color: var(--fg); background: var(--panel); }
+#signin::backdrop { background: var(--bg); }
+#signin form { display: grid; gap: 12px; }
 .modal-panel {
   width: 440px; max-width: calc(100vw - 48px);
   background: var(--bg1, #151923);

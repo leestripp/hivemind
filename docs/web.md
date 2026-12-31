@@ -12,8 +12,12 @@ the account inside the actual runtime. A blank model uses the CLI default.
 See [profile settings](cli-agents.md#roster-and-context) and
 [migration](api.md#cli-profile-and-migration).
 
-**Secrets** controls vault grants. Sign in to the CLI on the worker. **Skills** installs
-curated starters fleet-wide. The agent profile selects the skill provider.
+**Secrets** shows the HiveMind broker and its grants. Each agent can list
+granted names when the Hive secrets integration is enabled. CLI subprocesses
+cannot read raw values. A credential needs a supported integration to be
+useful. Installing a skill does not import credentials from another vault.
+Sign in to the CLI on the worker. **Skills** installs curated starters
+fleet-wide. The agent profile selects the skill provider.
 
 ## Pages and capabilities
 
@@ -40,10 +44,15 @@ display. Pages are plain JavaScript modules with shared CSS; there is no
 browser build step. The hub registers API routes before its static
 catch-all, so `web/dist` must remain the last route.
 
-The browser prompts for a bearer key and persists it in `localStorage`.
-That key authorizes the admin operations above, so protect the origin from
-XSS and untrusted static/dependency changes. Use an appropriately scoped
-key where one is sufficient. The web UI never joins the worker channel and
+Sign in with a HiveMind API key. The dashboard checks it with a read-only
+request before saving it in `localStorage`. **Change key** switches accounts.
+When the server rejects the saved key (401), polling stops and the sign-in
+form opens. Signing in returns to the same page without retrying writes.
+If Secrets reports insufficient permissions (403), the key is still valid.
+Choose **Change key** and use an admin key to open the broker.
+
+Protect the origin from XSS and untrusted static/dependency changes. Use
+the narrowest scope that supports your work. The web UI never joins the worker channel and
 never runs agents, models, containers, or MCP servers itself.
 
 ## Changing the console
