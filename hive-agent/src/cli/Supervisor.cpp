@@ -248,11 +248,11 @@ struct Supervisor::Impl {
                 (engine == "icarus" && opts.profile.value("approval","auto") == "auto") ||
                 (engine == "kimi" && opts.profile.value("approval","yolo") == "auto");
             if ((!unrestricted && (name == "execute_bash" || name == "mcp_add" || name == "mcp_enable")) ||
-                name == "secrets_get" || name == "secrets_create" ||
+                name == "secrets_get" || name == "secrets_create" || name == "secrets_delete" ||
                 (name == "searxng_search" && features["web_search"] != "hive") ||
                 (name == "brain" && features["brain"] != "hive") ||
                 (name.starts_with("browser_") && features["browser"] != "hive") ||
-                ((name.starts_with("secrets_") || name == "browser_fill_secret") &&
+                ((name.starts_with("secrets_") || name == "vault_request" || name == "browser_fill_secret") &&
                  features["secrets"] != "hive") ||
                 (name.contains("skill") && features["skills"] != "hive") ||
                 ((name == "remember" || name == "forget" || name == "memories" ||

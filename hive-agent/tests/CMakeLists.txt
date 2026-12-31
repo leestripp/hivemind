@@ -24,6 +24,7 @@ macro(hive_agent_test name)
 endmacro()
 
 hive_agent_test(test_background_process)
+hive_agent_test(test_vault_files)
 hive_agent_test(test_bash_background)
 hive_agent_test(test_bash_output_sanitize)
 hive_agent_test(test_bash_path_checker)

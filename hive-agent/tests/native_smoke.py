@@ -83,6 +83,7 @@ class Local(BaseHTTPRequestHandler):
                     b"adjusted" in b,
                     b"discover_skills" in b and b"load_skill" in b,
                     b"editorial-fixture" in b,
+                    b"vault_request" in b,
                 )
             )
             time.sleep(0.7)
@@ -395,7 +396,7 @@ if args[1] == "exec" and "--env-file" in args:
             assert not api(other + "/messages")["messages"]
             assert all(c[0] and c[1] for c in calls) and any(c[2] for c in calls), calls
             # Check what a fresh model actually receives before any tool use.
-            assert calls[0][3], calls
+            assert calls[0][3] and calls[0][5], calls
             if engine == "codex":
                 assert calls[0][4], calls
             api(t + "/steer", {"body": "late", "task_id": task}, expect=409)

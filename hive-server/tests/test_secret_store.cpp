@@ -80,16 +80,8 @@ int main() {
     for (auto& e : store.list())
         if (e.name == "OPENAI_KEY") assert(e.agent_ids.size() == 2);
 
-    // ── env_for_agent: decrypted pairs, uppercased HIVE_SECRET_ prefix ────
-    auto env_b = store.env_for_agent("agent-b");
-    assert(env_b.size() == 2);
-    bool saw_openai = false, saw_aws = false;
-    for (auto& [k, val] : env_b) {
-        if (k == "HIVE_SECRET_OPENAI_KEY") { saw_openai = true; assert(val == "sk-test-12345"); }
-        if (k == "HIVE_SECRET_AWS_SECRET") { saw_aws = true; assert(val == "aws-value-999"); }
-        assert(k.rfind("HIVE_SECRET_", 0) == 0);
-    }
-    assert(saw_openai && saw_aws);
+    // API grants are never materialized in the worker environment.
+    assert(store.env_for_agent("agent-b").empty());
     assert(store.env_for_agent("agent-nobody").empty());
 
     // ── revoke + remove cascade ───────────────────────────────────────────

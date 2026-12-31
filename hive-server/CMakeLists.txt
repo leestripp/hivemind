@@ -30,6 +30,7 @@ set(CORE_SOURCES
     src/TriggerStore.cpp
     src/AuthStore.cpp
     src/SecretStore.cpp
+    src/VaultRequest.cpp
     src/ServerConfig.cpp
 )
 

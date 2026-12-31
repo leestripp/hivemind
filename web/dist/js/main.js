@@ -6,7 +6,7 @@ import { enterSettings, initSettings } from './pages/settings.js?v=20261230c';
 import { enterKeys, initKeys } from './pages/keys.js';
 import { enterTasks, initTasks } from './pages/tasks.js';
 import { enterSkills, initSkills } from './pages/skills.js';
-import { enterSecrets, initSecrets } from './pages/secrets.js?v=20261231b';
+import { enterSecrets, initSecrets } from './pages/secrets.js?v=20261231c';
 import { enterFiles, initFiles } from './pages/files.js?v=20261231b';
 import { enterWorkers, leaveWorkers, initWorkers } from './pages/workers.js?v=20261230c';
 import { enterSystem, leaveSystem, initSystem } from './pages/system.js';

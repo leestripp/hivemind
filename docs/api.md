@@ -223,6 +223,8 @@ Vault grants are independent of model access.
 |---|---|
 | `GET /api/secrets` | List secret metadata and grants without returning values |
 | `POST /api/secrets` | Create a named, typed entry. Duplicate names return 409. |
+| `PUT /api/secrets/:name/policy` | Replace the complete API policy. Send `{"policy":null}` to disable it while keeping the encrypted entry and grants. |
+| `GET /api/secrets/audit` | Latest 100 request records under `entries`, newest first. The hub retains up to 1,000. |
 | `DELETE /api/secrets/:name` | Delete the secret and cascade grant removal |
 | `GET /api/agents/:id/secrets` | List names granted to a teammate |
 | `POST /api/agents/:id/secrets` | Set `{"name":"example","granted":true}` or explicitly send `false` to revoke |
@@ -230,6 +232,28 @@ Vault grants are independent of model access.
 Grant changes refresh the agent's spawn configuration. CLI tools cannot
 read raw credentials or create vault entries. Use [granted integrations](cli-agents.md#messages-tools-and-credentials)
 and keep credentials out of task text and tool histories.
+
+All routes in this table require admin scope. API keys start with no allowed
+requests. A grant controls who can use the policy. The policy applies to
+every agent with that grant. For example, to allow reading and creating
+articles and editing individual articles, send this body to the policy route.
+
+```json
+{"policy":{"host":"news.example.org","auth":"x-api-key","rules":[
+  {"path":"/posts","methods":["GET","POST"]},
+  {"path":"/posts/*","methods":["GET","PUT"]}
+]}}
+```
+
+Use a DNS hostname with public IPv4 addresses, HTTPS on port 443 and
+`bearer` or `x-api-key`. The hub verifies the certificate for that hostname,
+pins the resolved address and rejects redirects. Up to 32 rules match exact
+paths or descendants via a final `/*`. Methods are GET, POST, PUT, PATCH and
+DELETE. Query parameters and JSON fields are outside the path check.
+Only grant trusted endpoints. Use separate site credentials for different
+roles, and avoid endpoints that echo credentials or proxy arbitrary URLs.
+The audit records time, agent, grant name when authorised, method, outcome
+and HTTP status. It excludes request paths, queries, headers and bodies.
 
 ## Skills
 

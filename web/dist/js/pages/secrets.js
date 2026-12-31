@@ -7,7 +7,7 @@ let agents = [];
 
 // ── data ──────────────────────────────────────────────────────────────
 async function loadAll() {
-  $('secrets-add').disabled = true;
+  $('vault-history').disabled = $('secrets-add').disabled = true;
   $('secrets-tbody').innerHTML = '<tr><td colspan="4" class="muted">Loading secrets…</td></tr>';
   const [s, a] = await Promise.all([
     API.get('/api/secrets'),
@@ -18,7 +18,7 @@ async function loadAll() {
   secrets = s.secrets;
   agents = a.agents;
   renderSecrets();
-  $('secrets-add').disabled = false;
+  $('vault-history').disabled = $('secrets-add').disabled = false;
 }
 
 // ── presentation helpers ──────────────────────────────────────────────
@@ -67,6 +67,17 @@ function renderSecrets() {
         <button class="icon-btn icon-danger" data-act="del" data-secret="${esc(s.name)}"
                 title="Delete secret (revokes from all agents)">🗑</button>
       </td>`;
+    if (s.type === 'api_key') {
+      const button = document.createElement('button');
+      button.className = 'btn btn-small';
+      button.textContent = s.policy ? 'Edit API access' : 'Configure API';
+      button.addEventListener('click', () => editPolicy(s));
+      tr.querySelector('.row-actions').prepend(button);
+      const summary = document.createElement('div');
+      summary.className = 'muted';
+      summary.textContent = s.policy ? s.policy.host : 'API access disabled';
+      tr.firstElementChild.appendChild(summary);
+    }
     tbody.appendChild(tr);
   }
 }
@@ -114,6 +125,7 @@ function renderGrantChips() {
 }
 
 export function initSecrets() {
+  initVault();
   $('secrets-add').addEventListener('click', () => {
     $('secret-form').reset();
     syncSecretFormRows();
@@ -195,4 +207,91 @@ export async function enterSecrets() {
     action.onclick = admin ? () => $('change-key').click() : enterSecrets;
     cell.appendChild(action);
   }
+}
+
+let editing;
+function addRule(rule = { path: '', methods: ['GET'] }) {
+  const row = document.createElement('div');
+  row.className = 'vault-rule';
+  row.innerHTML = '<input type="text" aria-label="Allowed path" placeholder="/api/posts" required maxlength="1024">' +
+    '<div class="vault-methods"></div><button type="button" class="btn btn-small">Remove</button>';
+  row.firstChild.value = rule.path;
+  for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+    const label = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.value = method;
+    check.checked = rule.methods.includes(method);
+    label.append(check, method);
+    row.querySelector('.vault-methods').append(label);
+  }
+  row.lastChild.onclick = () => row.remove();
+  $('vault-rules').append(row);
+}
+
+function editPolicy(secret) {
+  editing = secret;
+  $('vault-heading').textContent = 'API access · ' + secret.name;
+  $('vault-host').value = secret.policy?.host || '';
+  $('vault-auth').value = secret.policy?.auth || 'x-api-key';
+  $('vault-disable').hidden = !secret.policy;
+  $('vault-error').textContent = '';
+  $('vault-rules').replaceChildren();
+  if (secret.policy) secret.policy.rules.forEach(addRule);
+  else addRule();
+  $('vault-policy').showModal();
+}
+
+async function savePolicy(policy) {
+  const dialog = $('vault-policy');
+  const secret = editing;
+  $('vault-disable').disabled = $('vault-save').disabled = true;
+  try {
+    await API.put('/api/secrets/' + encodeURIComponent(secret.name) + '/policy', { policy });
+    if (editing === secret) dialog.close();
+    await enterSecrets();
+  } catch (err) {
+    if (err.status === 401) dialog.close();
+    else $('vault-error').textContent = 'Could not save. Check the host, paths and allowed methods.';
+  } finally {
+    $('vault-disable').disabled = $('vault-save').disabled = false;
+  }
+}
+
+function initVault() {
+  $('vault-add').onclick = () => addRule();
+  $('vault-cancel').onclick = () => $('vault-policy').close();
+  $('vault-disable').onclick = () => savePolicy(null);
+  $('vault-form').onsubmit = event => {
+    event.preventDefault();
+    const rules = [...$('vault-rules').children].map(row => ({
+      path: row.firstChild.value.trim(),
+      methods: [...row.querySelectorAll('input:checked')].map(el => el.value),
+    }));
+    if (!rules.length || rules.some(r => !r.methods.length)) {
+      $('vault-error').textContent = 'Add a path and choose at least one method per path.';
+      return;
+    }
+    savePolicy({ host: $('vault-host').value.trim().toLowerCase(), auth: $('vault-auth').value, rules });
+  };
+  $('vault-close').onclick = () => $('vault-log').close();
+  $('vault-history').onclick = async () => {
+    const events = $('vault-events');
+    events.textContent = 'Loading…';
+    $('vault-log').showModal();
+    try {
+      const { entries } = await API.get('/api/secrets/audit');
+      events.textContent = entries.length ? '' : 'No requests yet.';
+      for (const item of entries) {
+        const row = document.createElement('p');
+        const who = agents.find(a => a.id === item.agent)?.name || item.agent;
+        row.textContent = [item.time, who, item.secret || 'No grant', item.method,
+          item.http_status || '', item.outcome].filter(Boolean).join(' · ');
+        events.appendChild(row);
+      }
+    } catch (err) {
+      if (err.status === 401) $('vault-log').close();
+      events.textContent = 'Could not load request history.';
+    }
+  };
 }

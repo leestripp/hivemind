@@ -9,11 +9,8 @@
  * ~/.local/share/hivemind/secrets.db with a random master key in
  * secrets.key (0600, created on first use — same trust model as auth.db).
  *
- * Delivery channels (implemented elsewhere):
- *   - container_exec injects granted secrets as HIVE_SECRET_<NAME> env vars
- *     at exec time (ContainerManager) — never in argv, never printed.
- *   - browser fill_secret tool (Phase 6) types values via playwright; the
- *     agent's context only sees "filled".
+ * API keys and external references are resolved only by the hub.
+ * See docs/api.md for the vault_request policy and transport.
  *
  * Per-agent grants follow the skills-toggle model: a (secret, agent) row
  * in the grants table means "this agent may receive this secret".
@@ -23,6 +20,7 @@
 #include <filesystem>
 #include <sqlite3.h>
 #include <optional>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +36,7 @@ struct SecretEntry {
     // Display-safe metadata (never the secret material):
     std::string username;    // login only
     std::string url;         // login only
+    nlohmann::json policy = nullptr;
     std::vector<std::string> agent_ids;  // granted agents (joined)
 };
 
@@ -80,8 +79,14 @@ public:
     bool revoke(const std::string& name, const std::string& agent_id);
     std::vector<std::string> grants_for_agent(const std::string& agent_id);
 
-    /// (HIVE_SECRET_<NAME>, value) pairs for every secret granted to the
-    /// agent — ContainerManager injects these as exec env vars.
+    /// Hub-only HTTP grants. A null policy disables requests.
+    bool set_policy(const std::string& name, const nlohmann::json& policy);
+    std::optional<nlohmann::json> policy_for(const std::string& name, const std::string& agent);
+    bool record_request(const std::string& agent, const std::string& name,
+                        const std::string& method, const std::string& outcome, int status);
+    nlohmann::json request_history();
+
+    /// Only legacy login and note integrations. API keys stay on the hub.
     std::vector<std::pair<std::string, std::string>>
         env_for_agent(const std::string& agent_id);
 
@@ -94,6 +99,7 @@ private:
 
     std::filesystem::path db_path_;
     std::filesystem::path key_path_;
+    std::mutex key_mutex_;
     std::string master_key_;          // 32 bytes, loaded once
 };
 

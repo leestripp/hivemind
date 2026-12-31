@@ -38,10 +38,30 @@ void register_secret_routes(OmniNet::HTTP::Server& server,
                                 {"type", s.type},
                                 {"username", s.username},  // login only
                                 {"url", s.url},            // login only
+                                {"policy", s.policy},
                                 {"source", s.source},   // Phase 22: vault ref
                                 {"agents", granted}});
             }
             send_json(resp, json{{"secrets", list}});
+        });
+
+    server.get("/api/secrets/audit",
+        [&secrets](const OmniNet::HTTP::Request&, OmniNet::HTTP::Response& resp) {
+            try { send_json(resp, {{"entries", secrets.request_history()}}); }
+            catch (...) { send_error(resp, 500, "Cannot load vault history"); }
+        });
+    server.put("/api/secrets/:name/policy",
+        [&secrets](const OmniNet::HTTP::Request& req, OmniNet::HTTP::Response& resp) {
+            try {
+                auto seg = path_segments(req.path());
+                auto body = json::parse(req.bodyAsString(), nullptr, false);
+                if (seg.size()!=4 || !body.is_object() || !body.contains("policy") ||
+                    !secrets.set_policy(seg[2],body.at("policy"))) {
+                    send_error(resp, 400, "Check API key, DNS host, authentication, paths and methods");
+                    return;
+                }
+                send_json(resp, {{"ok",true}});
+            } catch (...) { send_error(resp, 500, "Could not save policy"); }
         });
 
     // ── POST /api/secrets — create (write-only value) ─────────────────────

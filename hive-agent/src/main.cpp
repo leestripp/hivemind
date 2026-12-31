@@ -39,6 +39,7 @@
 #include "core/Utf8Utils.h"
 #include "tools/BrowserTools.h"
 #include "tools/SecretTools.h"
+#include "tools/VaultRequestTool.h"
 #include "tools/ServiceTools.h"
 
 #include <nlohmann/json.hpp>
@@ -226,7 +227,7 @@ private:
 };
 ShareBridge g_shares;
 
-// Secret bridge: request/response to the hub for secrets_create. Tools
+// Secret bridge: credential-free requests for the active task. Tools
 // emit {"ev":"secret_req",...}; the worker forwards it as an op frame;
 // the hub applies it against SecretStore and replies with
 // {"op":"secret_resp","id":...,"ok":bool,"result"|"error"} on stdin.
@@ -234,7 +235,7 @@ ShareBridge g_shares;
 class SecretBridge {
 public:
     json call(const std::string& action, const json& payload) {
-        const std::string id = "s" + std::to_string(++seq_);
+        const std::string id = payload.value("task","") + "-s" + std::to_string(++seq_);
         {
             std::lock_guard<std::mutex> lk(m_);
             pending_[id] = std::nullopt;
@@ -1287,146 +1288,18 @@ int main(int argc, char** argv) {
         register_tool(std::make_unique<hive::BrowserTool>(std::move(spec)));
     register_tool(std::make_unique<hive::BrowserFillSecretTool>());
 
-    // secrets_* (Phase 61): the hub brokers granted secrets into the
-    // secrets_create: mint a NEW credential into the broker instead of
-    // writing it to a plaintext file in the container. The value crosses
-    // the LLM context once (the agent generated it — unavoidable), then
-    // lives encrypted hub-side (AES-256-GCM) and returns to tools on
-    // future spawns as HIVE_SECRET_<NAME> — never in context again.
-    class SecretsCreateTool final : public hive::BaseTool {
-    public:
-        std::string get_name() const override { return "secrets_create"; }
-        std::string get_description() const override {
-            return "Create a NEW secret in the hive broker, granted to "
-                   "you. Use this to store credentials you generate — a "
-                   "password or API key for a new account — instead of "
-                   "writing them to files in your container. Types: "
-                   "api_key (give 'value'), login (give 'password' plus "
-                   "optional 'username'/'url'), note (give 'text'). Names "
-                   "are unique hive-wide; you get an error if taken. The "
-                   "stored secret is usable by secrets_get and "
-                   "browser_fill_secret after your next restart (env "
-                   "secrets load at spawn); this session you already have "
-                   "the value in context.";
-        }
-        json get_definition() const override {
-            json name = {{"type","string"},
-                         {"description","Secret name [A-Za-z0-9_], <=64 "
-                                        "chars, e.g. myservice_login"}};
-            json type = {{"type","string"},
-                         {"description","api_key | login | note"},
-                         {"default","api_key"}};
-            json value = {{"type","string"},
-                          {"description","api_key material"}};
-            json username = {{"type","string"},
-                             {"description","login only: username"}};
-            json password = {{"type","string"},
-                             {"description","login only: password "
-                                            "(required for login)"}};
-            json url = {{"type","string"},
-                        {"description","login only: site URL"}};
-            json text = {{"type","string"},
-                         {"description","note only: free text"}};
-            json params = {
-                {"type","object"},
-                {"properties",{{"name",name},{"type",type},{"value",value},
-                               {"username",username},{"password",password},
-                               {"url",url},{"text",text}}},
-                {"required",{"name"}}};
-            return {{"type","function"},
-                    {"function",{{"name","secrets_create"},
-                                 {"description", get_description()},
-                                 {"parameters",params}}}};
-        }
-        json execute(const json& args, hive::HostToolContext&) override {
-            const std::string name = args.value("name","");
-            const std::string type = args.value("type","api_key");
-            if (name.empty())
-                return {{"status","error"},{"error","name required"}};
-            json payload = json::object();
-            if (type == "login") {
-                payload = {{"username", args.value("username","")},
-                           {"password", args.value("password","")},
-                           {"url",      args.value("url","")}};
-            } else if (type == "note") {
-                payload = {{"text", args.value("text","")}};
-            } else {
-                payload = {{"value", args.value("value","")}};
-            }
-            json r = g_secrets.call("create", {{"name",name},
-                                               {"type",type},
-                                               {"payload",payload}});
-            if (!r.value("ok", false))
-                return {{"status","error"},
-                        {"error", r.value("error","create failed")}};
-            return {{"status","success"},
-                    {"note","secret '" + name + "' created in the broker "
-                            "and granted to you. It will reach tools "
-                            "after your next restart; you still have the "
-                            "value in this session's context."}};
-        }
-    };
-    register_tool(std::make_unique<SecretsCreateTool>());
-
-    // secrets_delete (2026-10-20, lee-approved; Bob report: the agent
-    // surface was list/get/create only — stale entries needed lee's
-    // manual webUI cleanup). A secret can be granted to MANY agents, so
-    // delete is "remove my access"; only the LAST holder's call destroys
-    // the entry. The result is blind — it never reveals other holders.
-    class SecretsDeleteTool final : public hive::BaseTool {
-    public:
-        std::string get_name() const override { return "secrets_delete"; }
-        std::string get_description() const override {
-            return "Remove a broker secret you hold. If other agents "
-                   "also hold it this removes only YOUR access (they "
-                   "keep it); if you are the last holder the entry is "
-                   "destroyed and cannot be recovered. Use for stale or "
-                   "broken credentials you no longer need. Names as "
-                   "shown by secrets_list (case-insensitive). The change "
-                   "reaches your tools after your next restart (env "
-                   "secrets load at spawn).";
-        }
-        json get_definition() const override {
-            json name = {{"type","string"},
-                         {"description","Secret name as shown by "
-                                        "secrets_list (case-insensitive, "
-                                        "e.g. GITHUB_TOKEN)"}};
-            json params = {{"type","object"},
-                           {"properties",{{"name",name}}},
-                           {"required",{"name"}}};
-            return {{"type","function"},
-                    {"function",{{"name","secrets_delete"},
-                                 {"description", get_description()},
-                                 {"parameters",params}}}};
-        }
-        json execute(const json& args, hive::HostToolContext&) override {
-            const std::string raw = args.value("name","");
-            if (raw.empty())
-                return {{"status","error"},{"error","name required"}};
-            const std::string name = hive::secret_env_normalize(raw);
-            if (!hive::secret_env_name_valid(name))
-                return {{"status","error"},{"error","invalid secret name"}};
-            json r = g_secrets.call("delete", {{"name",name}});
-            if (!r.value("ok", false))
-                return {{"status","error"},
-                        {"error", r.value("error","delete failed")}};
-            const json res = r.value("result", json::object());
-            if (res.contains("deleted"))
-                return {{"status","success"},
-                        {"note","secret '" + name + "' destroyed — you "
-                                "were the last holder."}};
-            return {{"status","success"},
-                    {"note","your access to '" + name + "' was removed; "
-                            "the entry stays in the broker because other "
-                            "agents still hold it."}};
-        }
-    };
-    register_tool(std::make_unique<SecretsDeleteTool>());
-
-    // container environment at spawn (Phase 60); these tools let the
-    // agent discover (secrets_list) and read (secrets_get) them.
     register_tool(std::make_unique<hive::SecretsListTool>());
-    register_tool(std::make_unique<hive::SecretsGetTool>());
+    const auto engine = profile.at("engine");
+    const bool allow_files =
+        (engine=="codex" && profile.value("sandbox","")=="danger-full-access" && profile.value("approval","")=="never") ||
+        (engine=="icarus" && profile.value("approval","")=="auto") ||
+        (engine=="kimi" && profile.value("approval","")=="auto");
+    register_tool(std::make_unique<hive::VaultRequestTool>(project_root,
+        [](const std::string& op, json data) {
+            data["task"]=g_task_id;
+            data["thread_id"]=g_thread_id;
+            return g_secrets.call(op,data);
+        },allow_files));
 
     // Service sharing (2026-10-09): register a container service on a
     // pre-published port and get its stable worker-host URL. See

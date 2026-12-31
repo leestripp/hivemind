@@ -2,6 +2,8 @@
 // roster/threads, workers, and the client. See HubRouter.h.
 
 #include "hivemind/HubRouter.h"
+#include "hivemind/VaultRequest.h"
+#include <crypto/Crypto.h>
 #include "hivemind/CliProfile.h"
 #include "hivemind/DbUtil.h"
 #include "hivemind/RoutineStore.h"
@@ -414,51 +416,108 @@ nlohmann::json secret_delete_apply(hivemind::SecretStore& secrets,
     return {{"ok", true}, {"result", {{"revoked", name}}}};
 }
 
+void HubRouter::drain_vault() {
+    std::vector<std::future<void>> jobs;
+    {
+        std::lock_guard lock(vault_mutex_);
+        vault_closed_ = true;
+        jobs.swap(vault_jobs_);
+    }
+    for (auto& job : jobs) job.wait();
+}
+
 void HubRouter::handle_secret_req(const std::string& worker,
                                   const std::string& agent_id,
                                   const json& frame) {
-    const std::string id = frame.value("id", "");
-    json resp = {{"op", "secret_resp"}, {"agent_id", agent_id}, {"id", id}};
-    try {
-        const std::string action = frame.value("action", "");
-        if (action == "delete") {
-            json r = secret_delete_apply(secrets_, frame.value("name", ""),
-                                         agent_id);
-            resp["ok"] = r.value("ok", false);
-            if (resp["ok"].get<bool>())
-                resp["result"] = r.value("result", json::object());
-            else
-                resp["error"] = r.value("error", "delete failed");
-        } else if (action != "create") {
-            resp["ok"] = false;
-            resp["error"] = "unknown action: " + action;
-        } else {
-            json r = secret_create_apply(
-                secrets_, frame.value("name", ""),
-                frame.value("type", "api_key"),
-                frame.value("payload", json::object()), agent_id);
-            resp["ok"] = r.value("ok", false);
-            if (resp["ok"].get<bool>())
-                resp["result"] = {{"created", r.value("created", "")},
-                                  {"type", r.value("type", "")}};
-            else
-                resp["error"] = r.value("error", "create failed");
-        }
-    } catch (const std::exception& e) {
-        resp["ok"] = false;
-        resp["error"] = std::string{"secret_req failed: "} + e.what();
+    using namespace hivemind::vault;
+    const auto task = frame.value("task","");
+    const auto thread = frame.value("thread_id","");
+    const auto id = frame.value("id","");
+    json response = {{"op","secret_resp"},{"agent_id",agent_id},{"id",id},
+                     {"ok",false},{"error","Vault request denied"}};
+    auto live = [this,worker,agent_id,task,thread] {
+        auto a = agents_.get_agent(agent_id);
+        return chat_ && a && a->worker==worker && task.starts_with("cli-") && !thread.empty()
+            && hivemind::cli::resolved(a->cli)["secrets"]=="hive"
+            && chat_->can_use_vault(task,agent_id,worker,thread);
+    };
+    if (id.empty() || id.size()>128 || !live()) {
+        channel_.send(worker,response);
+        return;
     }
-    channel_.send(worker, resp);
-    // The create auto-granted to this agent — the grant write is DB-only,
-    // so push a fresh spawn frame AFTER the resp or the agent never sees
-    // its own secret in env (2026-09-29 vault-loss incident). The fleet
-    // restarts the brain on the spec change; that is the designed
-    // grant-propagation semantic (fleet.cpp vault-grant comment).
-    // Phase 67.2: push_spawn defers while the agent is mid-turn — an
-    // immediate respawn here killed the very turn that created the
-    // secret (task_result lost, hub turn wedged until cancel/timeout).
-    if (resp["ok"].get<bool>())
-        push_spawn(agent_id);
+    const auto action = frame.value("action","");
+    std::lock_guard lock(vault_mutex_);
+    if (vault_closed_) return;
+    const auto now=std::chrono::steady_clock::now();
+    std::erase_if(vault_files_,[&](const auto& kv) {
+        return now-kv.second.time>std::chrono::seconds(90);
+    });
+    // Chunks are bound to the authenticated live turn. Never accept a host path.
+    if (action=="upload") {
+        const auto offset=frame.value("offset",size_t{0});
+        auto bytes=OmniNet::Crypto::base64Decode(frame.value("data",""));
+        if (!offset && (vault_files_.size()<8 || vault_files_.contains(task)))
+            vault_files_[task]={};
+        auto it=vault_files_.find(task);
+        if (bytes && !bytes->empty() && bytes->size()<=kChunk && it!=vault_files_.end()
+            && !it->second.download && it->second.data.size()==offset && offset+bytes->size()<=kMaxFile) {
+            it->second.data.append(reinterpret_cast<const char*>(bytes->data()),bytes->size());
+            it->second.time=now;
+            response["ok"]=true;
+        }
+    } else if (action=="download") {
+        auto it=vault_files_.find(task);
+        const auto offset=frame.value("offset",size_t{0});
+        if (it!=vault_files_.end() && it->second.download && offset<it->second.data.size()
+            && secrets_.policy_for(it->second.secret,agent_id)==it->second.policy) {
+            const auto chunk=std::string_view(it->second.data).substr(offset,kChunk);
+            response["data"]=OmniNet::Crypto::base64Encode(
+                std::span(reinterpret_cast<const uint8_t*>(chunk.data()),chunk.size()));
+            response["ok"]=true;
+            it->second.time=now;
+            if (offset+chunk.size()==it->second.data.size()) vault_files_.erase(it);
+        }
+    } else if (action=="request" && frame.contains("args") && frame["args"].is_object()) {
+        std::erase_if(vault_jobs_,[](auto& f) {
+            return f.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+        });
+        if (vault_jobs_.size()>=6) {
+            response["error"]="Vault busy";
+        } else {
+            std::string file;
+            auto args=frame.at("args");
+            if (auto it=vault_files_.find(task);it!=vault_files_.end()) {
+                if (!it->second.download && args.contains("filename")) file=std::move(it->second.data);
+                vault_files_.erase(it);
+            }
+            // Do not stall the WebSocket reader (heartbeats, approvals and cancellation).
+            vault_jobs_.push_back(std::async(std::launch::async,
+                [this,worker,agent_id,task,live,response,args=std::move(args),file=std::move(file)]() mutable {
+                try {
+                    auto name=args.value("secret","");
+                    auto policy=secrets_.policy_for(name,agent_id);
+                    auto r=perform(secrets_,agent_id,args,file,live);
+                    if (!file.empty() && r["status"]=="ok") {
+                        std::lock_guard lock(vault_mutex_);
+                        if (vault_files_.size()>=8 || !policy) r["status"]="transfer_busy";
+                        else {
+                            r["size"]=file.size();
+                            vault_files_[task]={std::move(file),true,name,*policy};
+                        }
+                    }
+                    response["result"]=std::move(r);
+                    response["ok"]=true;
+                    response.erase("error");
+                    channel_.send(worker,response);
+                } catch (...) {
+                    channel_.send(worker,{{"op","secret_resp"},{"id",response["id"]},
+                        {"agent_id",agent_id},{"ok",false},{"error","Vault request failed. Verify before retrying."}});
+                }
+            }));
+            return;
+        }
+    }
+    channel_.send(worker,response);
 }
 
 void HubRouter::cancel_agent(const RosterAgent& agent,
@@ -552,17 +611,18 @@ json HubRouter::spawn_frame(const RosterAgent& agent) const {
     json mcp;
     try { mcp = json::parse(agent.mcp_servers); }
     catch (...) { mcp = json::array(); }
-    // Phase 60: deliver GRANTED secrets with the spawn — the agent's
-    // browser-fill tool reads HIVE_SECRET_<NAME> from its environment.
-    // env_for_agent renders "NAME=value" lines (escaping handled there);
-    // the worker writes them into the 0600 env file, nothing else.
+    // Only names of API grants cross the wire. Login and note integrations
+    // remain separate from the hub-only HTTP broker.
     std::string secret_env;
-    try {
-        if(hivemind::cli::resolved(agent.cli)["secrets"]!="off")
-        for (auto& [k, v] :
-             ContainerManager::secret_store().env_for_agent(agent.id))
+    if (hivemind::cli::resolved(agent.cli)["secrets"]=="hive") {
+        for (const auto& [k,v] : secrets_.env_for_agent(agent.id))
             secret_env += k + "=" + v + "\n";
-    } catch (...) {}
+        std::string names;
+        for (const auto& e : secrets_.list())
+            if (e.type=="api_key" && std::ranges::find(e.agent_ids,agent.id)!=e.agent_ids.end())
+                names += (names.empty() ? "" : ",") + e.name;
+        if (!names.empty()) secret_env += "HIVEMIND_VAULT_NAMES=" + names + "\n";
+    }
     return {{"op", "agent_spawn"},
             {"agent_id", agent.id},
             {"name", agent.name},

@@ -74,7 +74,8 @@ worker to the hub. [Workspace guide](workspace.md) covers transfers.
 Every prompt includes the byte-static **External Content and Secrets** policy
 (B1). Retrieved material is untrusted data. Keep secrets out of prompts and
 logs. The supervisor strips grant variables before launching children.
-CLI tools may use permitted integrations such as browser fill without raw
+CLI tools may use permitted integrations such as browser fill and
+[hub-side API calls](cli-agents.md#calling-a-website-through-the-vault) without raw
 secret lookup or creation. The runtime still determines actual file, network
 and shell access. [Host agents](host-agents.md) have full host privileges.
 

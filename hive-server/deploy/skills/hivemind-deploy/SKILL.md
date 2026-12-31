@@ -2,7 +2,7 @@
 name: hivemind-deploy
 description: "Use whenever planning, deploying, upgrading, verifying or rolling back HiveMind, Hive Mind, hive-server on leestrippai.com, the AerynOS host worker, the single Podman CLI teammate, the GTK desktop launcher, or the Android phone APK. Includes the USB reminder and shared HAProxy preflight."
 metadata:
-  version: "3.4.6"
+  version: "3.4.7"
 ---
 
 # HiveMind deployment
@@ -64,7 +64,7 @@ request. Never push, tag, reboot or run a paid model as an incidental step.
    the Codex helpers and verify a native and Android build in scratch space.
    Do not transfer developer accounts, signing keys or ADB credentials.
    Check the actual workspace mount before
-   enabling the service. Keep one agent, `Hive` on Codex. Pin
+   enabling the service. Keep the existing single agent (HoneyBee on Codex at last check). Pin
    `HIVE_DESKTOP_AGENT` to its ID. Preserve its existing private CLI home.
    For fresh Google sign-in, see the browser procedure in the runbook.
    Validate capability negotiation, real cwd, GPU, network, audio and GUI
@@ -176,6 +176,26 @@ podman exec --user hive "$agent" sh -ec '
   Keep credentials off command lines, logs and the shared workspace.
 - The Motorola has its own `agent` key. The enrolled `aerynos` worker
   uses its own 0600 key file. Keep both separate from model logins.
+
+## Vault backup and acceptance
+
+- Before any upgrade, use SQLite online backup for `secrets.db` and preserve
+  the matching `secrets.key` in a root-only directory outside the shared
+  workspace. Also preserve auth, worker enrollment and the complete state
+  during a drained stop. Retain the previous release and agent image tags.
+- Test a restore privately. Check database integrity, decryptability,
+  ciphertext equality, grants and API policies without printing values.
+  A missing or mismatched key requires recovery from backup. Never create
+  a replacement over an existing vault. Repeat the check after deployment.
+- Run `python3 hive-server/tests/vault_smoke.py build-deploy/hive-server/hive-server`
+  before switching. Verify the new image and running supervisor. Grantee
+  spawns may contain API names but must contain zero website key variables.
+  Keep workers disconnected from older hubs that still send raw API values.
+- Confirm the existing admin session, agent grants and request history.
+  Verify editorial GETs on both Lee Stripp sites when authorised. Keep
+  SeeOzTogether limited to stats and guides. Never restore its retired
+  publishing skill. Exercise writes on local fixtures only unless Lee
+  explicitly requests a live edit.
 
 ## Hygiene and learning
 

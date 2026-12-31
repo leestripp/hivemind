@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>HiveMind</title>
-<link rel="stylesheet" href="css/base.css?v=20261231b">
+<link rel="stylesheet" href="css/base.css?v=20261231c">
   <link rel="stylesheet" href="css/settings.css?v=20261004a">
 </head>
 <body>
@@ -196,13 +196,14 @@
           <h2>🔒 Secrets</h2>
           <p class="muted">
             Select an agent to grant or revoke access. CLI agents can list granted
-            names. Only supported integrations can use the credentials.
+            names. Configure API access to let agents use keys through the hub.
             This page never displays saved values.
           </p>
         </div>
       </div>
       <div class="section-head">
         <h3>Broker</h3>
+        <button id="vault-history" class="btn" disabled>Request history</button>
         <button id="secrets-add" class="btn" disabled>+ Add Secret</button>
       </div>
       <table class="kv-table">
@@ -211,6 +212,35 @@
       </table>
     </div>
   </div>
+
+  <dialog id="vault-policy" class="modal-panel vault-dialog" aria-labelledby="vault-heading">
+    <div class="modal-head"><h3 id="vault-heading">API access</h3></div>
+    <form id="vault-form" method="dialog">
+      <p class="muted">Every granted agent can use the permitted operations. Only trust hosts that may receive this key. Redirects are blocked.</p>
+      <label>HTTPS host<input id="vault-host" placeholder="api.example.com" required maxlength="253" autocomplete="off" spellcheck="false"></label>
+      <label>Authentication<select id="vault-auth">
+        <option value="x-api-key">X-API-Key</option>
+        <option value="bearer">Authorization (Bearer)</option>
+      </select></label>
+      <h4>Allowed requests</h4>
+      <p class="muted">Enter an exact path such as /api/posts. Add /api/posts/* for child paths. Query parameters are allowed.</p>
+      <div id="vault-rules"></div>
+      <button type="button" class="btn btn-small" id="vault-add">+ Add path</button>
+      <div class="form-err" role="alert" id="vault-error"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn danger" id="vault-disable">Disable access</button>
+        <button type="button" class="btn" id="vault-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="vault-save">Save policy</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="vault-log" class="modal-panel vault-dialog" aria-labelledby="vault-log-title">
+    <div class="modal-head"><h3 id="vault-log-title">Recent API requests</h3>
+      <button id="vault-close" class="btn btn-small">Close</button>
+    </div>
+    <p class="muted">Up to 100 requests, newest first. Times are UTC. Request paths, content and credentials are private.</p>
+    <div id="vault-events"></div>
+  </dialog>
 
   <div id="page-tasks" class="page hidden">
     <div class="page-body page-wide">
@@ -502,7 +532,7 @@
 </div>
 
 
-<script type="module" src="js/main.js?v=20261231b"></script>
+<script type="module" src="js/main.js?v=20261231c"></script>
   <div id="task-modal" class="modal-overlay hidden">
     <div class="modal-panel">
       <div class="modal-head"><h3>Add Task</h3><button class="icon-btn" data-close title="Close">✕</button></div>

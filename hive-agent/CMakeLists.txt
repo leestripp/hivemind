@@ -55,6 +55,7 @@ set(HIVE_AGENT_SOURCES
     src/tools/SearxngSearch.cpp
     src/tools/SearxngSearchTool.cpp
     src/tools/SecretTools.cpp
+    src/tools/VaultRequestTool.cpp
     src/tools/ServiceTools.cpp
     src/tools/SkillTool.cpp
     src/tools/ToolFactory.cpp

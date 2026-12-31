@@ -54,6 +54,7 @@ def check_tools(sock, call=False):
                     "remember",
                     "memories",
                     "secrets_list",
+                    "vault_request",
                     "browser_fill_secret",
                     "discover_skills",
                 }
@@ -68,6 +69,7 @@ def check_tools(sock, call=False):
             "attach_file",
             "remember",
             "schedule_task",
+            "vault_request",
         } <= names
         assert "secrets_get" not in names and "secrets_create" not in names
         assert rpc("tools/call", {"name": "list_agents"})["isError"]
@@ -79,7 +81,9 @@ def check_tools(sock, call=False):
         return data["content"][0]["text"]
 
     assert "Peer" in tool("list_agents", {})
-    assert "TEST" in tool("secrets_list", {})
+    grants = tool("secrets_list", {})
+    assert "TEST" in grants and "demo_site" in grants
+    assert "session-ok" in tool("vault_request", {"secret":"demo_site","method":"GET","path":"/posts"})
     if Path.home().name == "other":
         assert rpc("tools/call", {"name": "execute_bash", "arguments": {"command":"pwd"}})["isError"]
 
@@ -352,6 +356,7 @@ def test(engine):
             HIVEMIND_AGENT_ID="abc",
             HIVEMIND_CLI=json.dumps(profile),
             HIVE_SECRET_TEST="synthetic-credential",
+            HIVEMIND_VAULT_NAMES="demo_site",
         )
         for attempt in range(4):
             if attempt == 1:
@@ -447,6 +452,10 @@ def test(engine):
                                 post(op="approval_reply", task="stale", id=f["id"], approved=True)
                                 post(op="approval_reply", task=task, id=f["id"], approved=requests == 0)
                                 requests += 1
+                            if f["ev"] == "secret_req":
+                                assert f["action"] == "request" and f["task"] == task and f["thread_id"] == "tid"
+                                assert f["args"] == {"secret":"demo_site","method":"GET","path":"/posts"}
+                                post(op="secret_resp", id=f["id"], ok=True, result={"status":"ok","body":"session-ok"})
                             if f["ev"] == "msg_send_req":
                                 post(
                                     op="msg_send_resp",

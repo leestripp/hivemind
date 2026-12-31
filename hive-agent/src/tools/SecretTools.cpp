@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <map>
+#include <sstream>
 #include <vector>
 #include <cstring>
 #include <string>
@@ -145,6 +146,12 @@ json SecretsListTool::get_definition() const {
 json SecretsListTool::execute(const json& /*args*/, HostToolContext& /*ctx*/) {
     const auto granted = scan_granted_secrets();
     json list = json::array();
+    if (auto* names=std::getenv("HIVEMIND_VAULT_NAMES")) {
+        std::istringstream in(names);
+        for (std::string name;std::getline(in,name,',');)
+            if (secret_env_name_valid(secret_env_normalize(name)))
+                list.push_back({{"name",name},{"kind","api_key"},{"tool","vault_request"}});
+    }
     for (const auto& [name, e] : granted) {
         const bool login = e.has_user || e.has_pass || e.has_url;
         json fields = json::array();

@@ -666,3 +666,14 @@ select.btn:focus { outline: none; border-color: #88c0d0; }
   .migration-route { grid-template-columns: 1fr; gap: 6px; }
   .migration-route > span { display: none; }
 }
+
+dialog.vault-dialog { margin: auto; width: min(680px, 94vw); max-height: 90vh; overflow: auto;
+  color: var(--fg); background: var(--panel); overflow-wrap: anywhere; }
+.vault-dialog::backdrop { background: rgba(0,0,0,.65); }
+#vault-form { display: grid; gap: .75rem; }
+.vault-rule { border-top: 1px solid var(--border); padding-block: .75rem; }
+.vault-methods, .vault-dialog .modal-actions { display: flex; gap: .9rem; flex-wrap: wrap; }
+#vault-form .vault-methods label { flex-direction: row; align-items: center; margin-block: .6rem; }
+#vault-form input[type=checkbox] { width: auto; accent-color: var(--accent); }
+#vault-events p { border-bottom: 1px solid var(--border); padding: .7rem 0; }
+#page-secrets .row-actions { white-space: normal; }

@@ -392,6 +392,23 @@ grants are separate from model authentication. CLI child processes do
 not inherit `HIVE_SECRET_*` grants. The browser helper receives only
 the requested field. See [CLI tools](cli-agents.md#messages-tools-and-credentials).
 
+### Vault requests on protocol 2
+
+The supervisor receives granted API names in `HIVEMIND_VAULT_NAMES`.
+API key values remain on the hub. Existing login and note integrations
+still use private supervisor variables. The worker relays `secret_req`
+with request ID, task, thread and action. The hub checks worker ownership,
+agent, live turn, profile, grant and policy. Only the hub sets the
+destination and authentication header. Responses use `secret_resp`
+with the matching ID. Raw secret read, create and delete are unavailable.
+
+For files, send ordered base64 `upload` chunks before `request` or fetch
+`download` chunks afterwards. Offsets count decoded bytes. A transfer
+is scoped to one task, with 192 KiB chunks and a 20 MiB ceiling. The
+hub discards stale transfers after 90 seconds of inactivity on the next
+request. Six network jobs and eight buffered transfers can run at once.
+Do not replay requests on reconnect.
+
 ## MCP
 
 The native CLI launches `hive-agent --desktop-mcp` as a local stdio relay.

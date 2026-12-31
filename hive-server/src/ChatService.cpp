@@ -782,6 +782,15 @@ void ChatService::restore_cli() {
     }
 }
 
+bool ChatService::can_use_vault(const std::string& task, const std::string& agent,
+                                 const std::string& worker, const std::string& thread) {
+    std::lock_guard lock(m_);
+    auto it = by_task_.find(task);
+    return it != by_task_.end() && !it->second->done && !it->second->cancelling &&
+        it->second->agent_id == agent && it->second->worker == worker &&
+        !thread.empty() && it->second->thread_id == thread;
+}
+
 bool ChatService::owns_turn(const std::string& task, const std::string& agent,
                              const std::string& worker, const std::string& thread) {
     std::lock_guard lk(m_);

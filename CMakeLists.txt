@@ -114,6 +114,7 @@ else()
 endif()
 
 include(cmake/OmniNetRequestReset.cmake)
+include(cmake/OmniNetVault.cmake)
 get_target_property(_omninet_inc OmniNet INCLUDE_DIRECTORIES)
 if(NOT _omninet_inc)
     message(FATAL_ERROR "[hivemind] OmniNet fetched but `OmniNet` target has no include directories.")

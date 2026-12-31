@@ -144,6 +144,8 @@ public:
 
     // -- HubRouter callbacks (worker channel events) --------------------
     void restore_cli();
+    bool can_use_vault(const std::string& task, const std::string& agent,
+                       const std::string& worker, const std::string& thread);
     bool owns_turn(const std::string& task, const std::string& agent, const std::string& worker,
                    const std::string& thread = "");
     void acknowledge(const std::string& task, const std::string& stage, const std::string& code);

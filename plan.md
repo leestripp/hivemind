@@ -1,3 +1,22 @@
+# Generic vault upgrade
+
+The hub keeps API keys encrypted and performs authenticated HTTPS calls. Skills describe the API. An agent supplies a grant name and a relative request, and receives only the result. No site-specific code or credentials in skills.
+
+1. Preserve the encrypted store, encryption key, grants and admin accounts. Take a consistent, restricted backup, restore to an isolated directory, and verify decryption and grant counts before rollout. Keep a rollback copy of deployed binaries and assets.
+2. Add default-deny per-secret HTTP policy and bounded metadata audit. Configure HTTPS host, credential header, paths and read/create/update/delete permissions through the admin dashboard. Prevent non-admin grant changes and agent deletion of shared credentials.
+3. Keep API values off spawn frames and the worker. Resolve grants on the hub per live task, worker, agent and thread. Retain credential discovery and the existing login and note integrations. Bind requests to the task, reject redirects and unsafe destinations, cap transfer size, filter responses and avoid retrying uncertain writes.
+4. Expose one vault_request via the existing secret bridge for all CLI engines with secrets enabled. Support JSON CRUD, multipart uploads and file downloads confined to the workspace. Keep secret values and request bodies out of diagnostics and audit.
+5. Test migration, policy isolation, revocation, authentication, redirects, error redaction, file boundaries, CRUD and the dashboard locally. Run the full test suite. Document the protocol, operation and rollback.
+6. Deploy with rollback copies. Configure editorial access on leestripp.com and leestrippmedia.com. SeeOzTogether retired publishing, so remove its news skill and restrict the remaining grant to guide and stats reads. Verify live reads through Honey Bee and exercise writes on disposable fixtures.
+
+## Verification on 31 December 2026
+
+- Deployed the hub, dashboard and three agent images. Preserved the agent home and shared workspace. Restored isolated vault backups before and after rollout. All four encrypted entries decrypted, ciphertext and grants were unchanged, and the three new policies survived restore. The running supervisor received website names without their keys.
+- Honey Bee loaded the revised skills and returned IDs 246 and 245 on Lee Stripp and 120 and 118 on Lee Stripp Media. Both site databases showed read and write scope at the exact time of her GETs. The SeeOzTogether overview and guide listing also returned HTTP 200. No live publishing or mutations were tested.
+- Local HTTPS CRUD, upload, chunked download, grants, revocation, certificate mismatch, redirect rejection, response filtering and dashboard access checks passed. CTest passed 122 tests and skipped the opt-in live port test. All 10 web tests passed.
+- Installed Codex, Kimi and Icarus passed isolated app-server checks. Icarus also used live local Qwen to discover a temporary grant and fetch the hub health endpoint through the broker. Kimi used a simulated model. No model credentials were moved.
+- Keep pre-upgrade releases and protected state backups. Never reconnect a pre-upgrade hub to workers with website grants active. That version sends API key values to workers.
+
 # CLI-only HiveMind · 30 December 2026
 
 This supersedes the earlier dual-runtime rollout. Daedalus is read-only.

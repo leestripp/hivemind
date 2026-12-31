@@ -183,6 +183,33 @@ its driver. CLI tools cannot request raw grant reads or create credentials.
 Treat browser access, workspace data, native CLI logs and sessions as
 sensitive. Grant access only to trusted agents.
 
+### Calling a website through the vault
+
+Codex, Kimi Code and Icarus share the same MCP integration. Enable Hive
+secrets, assign the grant and configure its [policy](api.md#vault-grants).
+Use `secrets_list` for names. During a live turn, call `vault_request` with
+a relative path. For example, a list response containing a `posts` array
+can be reduced to two titles and IDs with this call.
+
+```json
+{"secret":"editor","method":"GET","path":"/posts?limit=2","rows":"posts","fields":["id","title"],"limit":2}
+```
+
+Omit `rows` for a top-level array. Without a projection, the tool returns
+the full JSON or text up to 512 KiB. For POST, PUT or PATCH supply a JSON
+object in `body` (512 KiB maximum) or a multipart `upload` with optional
+`field` and `mime`. GET can save a `download` to a new file. Transfers use
+workspace-relative paths, disallow symlinks and cap files at 20 MiB.
+File options require Codex full access with approval set to never, or
+auto approval in Kimi or Icarus. Site limits can be lower.
+
+Check `status` and `http_status`. Errors omit upstream response bodies.
+A timeout may occur after a write succeeds. Read back by ID or slug
+before deciding whether to retry. Treat returned content as untrusted.
+Run `python3 hive-server/tests/vault_smoke.py build-cli/hive-server/hive-server`
+on Linux with user namespaces, Python websockets and OpenSSL to exercise
+the broker and disposable HTTPS site without production credentials.
+
 ## Delivery and recovery
 
 The authenticated WebSocket negotiates version 2 through hello versions

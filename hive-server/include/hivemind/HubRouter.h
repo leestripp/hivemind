@@ -71,7 +71,8 @@ public:
     HubRouter(AgentStore& agents, ThreadStore& threads,
               WorkerChannel& channel, RoutineStore& routines,
               hivemind::SecretStore& secrets);
-    virtual ~HubRouter() = default;
+    virtual ~HubRouter() { drain_vault(); }
+    void drain_vault();
 
     void set_chat_service(ChatService* cs) { chat_ = cs; }
     void set_trigger_store(TriggerStore* store) { triggers_ = store; }
@@ -181,6 +182,17 @@ public:
     std::string agent_state(const std::string& agent_id) const;
 
 private:
+    struct VaultFile {
+        std::string data;
+        bool download = false;
+        std::string secret;
+        nlohmann::json policy;
+        std::chrono::steady_clock::time_point time = std::chrono::steady_clock::now();
+    };
+    std::mutex vault_mutex_;
+    bool vault_closed_ = false;
+    std::unordered_map<std::string,VaultFile> vault_files_;
+    std::vector<std::future<void>> vault_jobs_;
     AgentStore& agents_;
     ThreadStore& threads_;
     WorkerChannel& channel_;

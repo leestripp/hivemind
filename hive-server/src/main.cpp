@@ -298,7 +298,7 @@ int main(int argc, char* argv[]) {
             path.rfind("/api/shares", 0) == 0 ||
             path.rfind("/api/migrations", 0) == 0 ||
             (path.rfind("/api/agents/", 0) == 0 &&
-             path.find("/migrate") != std::string::npos) ||
+             (path.find("/migrate") != std::string::npos || path.ends_with("/secrets"))) ||
             (path.rfind("/api/connectors", 0) == 0 &&
              req.method() != OmniNet::HTTP::Method::GET) ||
             path.find("/container/exec") != std::string::npos ||
@@ -523,6 +523,7 @@ int main(int argc, char* argv[]) {
     std::cout << "\nShutting down...\n";
     // Stop chat first: no new turns, and in-flight turn threads finish
     // their final message writes before the stores go away (Phase 10).
+    hub.drain_vault();
     chat_service.quiesce();
     // Agents live on workers in v2: history persists in their containers;
     // no server-side shutdown persistence.

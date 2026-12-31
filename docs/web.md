@@ -16,6 +16,14 @@ See [profile settings](cli-agents.md#roster-and-context) and
 granted names when the Hive secrets integration is enabled. CLI subprocesses
 cannot read raw values. A credential needs a supported integration to be
 useful. Installing a skill does not import credentials from another vault.
+For a new website, add its API key once and select **Configure API**.
+Enter the trusted hostname and authentication scheme, then add only the
+paths and methods the site needs. Save, assign the grant and give the
+agent a skill describing the calls. Verify a read in **Request history**.
+**Edit API access** changes permissions without replacing the key.
+Disable API access to pause all callers or revoke one agent's grant.
+See the [policy example](api.md#vault-grants).
+
 Sign in to the CLI on the worker. **Skills** installs curated starters
 fleet-wide. The agent profile selects the skill provider.
 

@@ -51,7 +51,7 @@ public:
     [[nodiscard]] std::string get_description() const override {
         return "List the secrets the hive broker has granted to you "
                "(names, kind, and login metadata only — values are never "
-               "shown here). Use browser_fill_secret when available to "
+               "shown here). Use vault_request for API keys and browser_fill_secret when available to "
                "fill a web form without seeing the value.";
     }
     [[nodiscard]] json get_definition() const override;
