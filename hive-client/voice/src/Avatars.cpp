@@ -4,6 +4,7 @@
 #include <giomm/memoryinputstream.h>
 #include <glibmm/bytes.h>
 
+#include <cctype>
 #include <cstring>
 
 extern "C" {
@@ -45,6 +46,16 @@ const std::vector<std::string>& avatarNames() {
         "grasshopper", "worm",       "mantis",      "cricket",
     };
     return names;
+}
+
+std::string avatarLabel(std::string id) {
+    bool initial = true;
+    for (char& c : id) {
+        if (c == '-') c = ' ';
+        else if (initial) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        initial = c == ' ';
+    }
+    return id;
 }
 
 const std::string& autoAvatar(const std::string& name) {

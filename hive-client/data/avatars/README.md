@@ -1,40 +1,37 @@
-# Hive-Garden — Cartoon SVG Avatars
+# HiveMind portraits
 
-A set of 20 hand-authored cartoon creatures on hexagon badges — the HiveMind
-avatar set (240×240 viewBox, crisp at any size). Five bees (the brand) plus
-fifteen hive-garden friends.
+These 240 × 240 SVGs are the source artwork for the desktop, web and Android
+clients. Each portrait uses a transparent surround, a hexagonal badge and
+a head-and-shoulders pose designed to read at 32 px. The human portrait,
+`user.svg`, is the default for the desktop user and the final image fallback.
 
-## Style
+## Agent portraits
 
-Bold modern cartoon style, in the appeal family of classic animation
-character design (sparkle-highlight eyes, squashy rounded shapes, saturated
-color stories) — no specific studio's characters. Every avatar sits on a
-pointy-top hexagon (honeycomb cell) with a unique two-tone gradient, a soft
-top-left glow, and a faint honeycomb texture. Thick dark outlines (`#2E2A38`,
-round caps/joins), big white eyes with highlight sparkles, blush cheeks.
+| Group | Avatar IDs |
+|---|---|
+| Bees | `queen-bee`, `worker-bee`, `drone-bee`, `honey-bee`, `bumblebee` |
+| Wings | `ladybug`, `butterfly`, `blue-butterfly`, `dragonfly`, `firefly` |
+| Garden | `caterpillar`, `snail`, `ant`, `beetle`, `spider` |
+| Other portraits | `moth`, `grasshopper`, `worm`, `mantis`, `cricket` |
 
-## The cast
+Keep these IDs and their order stable. Saved selections use the ID and
+automatic selection hashes the agent name into this list. Desktop chat and
+voice share `hv::avatarNames()` in [Avatars.cpp](../../voice/src/Avatars.cpp).
+Picker labels expand the ID into a name such as **Queen Bee**.
 
-Bees: `queen-bee` (crown, royal purple/gold), `worker-bee` (sky blue),
-`drone-bee` (sunglasses, teal), `honey-bee` (honey pot, gold),
-`bumblebee` (chubby, amber).
+## Updating artwork
 
-Garden friends: `ladybug`, `butterfly`, `blue-butterfly`, `dragonfly`,
-`firefly` (glowing tail, night badge), `caterpillar` (rainbow spots),
-`snail`, `ant` (carrying a leaf), `beetle` (jewel shine), `spider`
-(four-eyed jumper), `moth`, `grasshopper`, `worm` (round glasses),
-`mantis`, `cricket` (music notes, midnight badge).
+Edit the SVGs here. Keep paths self-contained and use no external fonts or
+linked images. Run from the repository root with librsvg installed.
 
-`user.svg` (human silhouette) is kept from the previous set for the user's
-own avatar fallback.
+```sh
+for f in hive-client/data/avatars/*.svg; do
+    id=$(basename "$f" .svg)
+    if [ "$id" != user ]; then cp "$f" "web/dist/avatars/$id.svg"; fi
+    rsvg-convert -w 192 -h 192 -o "hive-android/app/src/main/assets/avatars/$id.png" "$f"
+done
+```
 
-## Usage
-
-Referenced in-app as GTK resources at
-`/com/hivemind/client/avatars/<name>.svg`; `auto_avatar()` assigns agents a
-stable face by name-hash, and the settings avatar pickers show the grid
-(bees first).
-
-The roster avatar belongs to the teammate across CLI engine changes.
-Keep names in sync with [Android's bundled rasters](../../../hive-android/README.md#avatars)
-when changing the set.
+Bump the asset query in `web/dist/js/avatars.js` and the script query in
+`web/dist/index.html`. Rebuild the desktop and Android clients to refresh
+their embedded resources. Check the small picker tiles and the chat portraits.

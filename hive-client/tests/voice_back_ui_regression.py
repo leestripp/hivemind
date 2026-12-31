@@ -181,6 +181,27 @@ def pointer_test(ui: str, hub: FakeHub) -> None:
     assert not call(ui, "GET", "/ui/state").get("voice_mode")
     click("Edit Agent", 1)
     find(lambda: widget("Edit agent"), "editor dialog", timeout=4)
+    # The same portrait names are exposed to tooltips and assistive technology.
+    labels = {obj.get_name() for obj in descendants(client_app())}
+    for label in ("Queen Bee", "Blue Butterfly", "Cricket"):
+        assert label in labels, label
+    assert not any("(male)" in text or "(female)" in text for text in labels if text)
+    # Scroll the editor before clicking. Off-screen tiles also have AT-SPI coordinates.
+    def tile(name):
+        return next(obj for obj in descendants(client_app()) if obj.get_name() == name)
+
+    cancel = widget("Cancel")
+    x, y = cancel.x // 3, cancel.y // 2
+    Atspi.generate_mouse_event(x, y, "abs")
+    time.sleep(.1)
+    for _ in range(12):
+        Atspi.generate_mouse_event(x, y, "b5c")
+        time.sleep(.03)
+    time.sleep(.5)
+    for label in ("Queen Bee", "Blue Butterfly"):
+        click(label, 1)
+        find(lambda: tile(label).get_state_set().contains(Atspi.StateType.PRESSED),
+             label + " selected", timeout=3)
     assert not call(ui, "GET", "/ui/state").get("voice_mode")
     click("Cancel", 1)
     assert not call(ui, "GET", "/ui/state").get("voice_mode")

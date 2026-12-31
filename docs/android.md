@@ -70,7 +70,7 @@ playback cancels the turn and starts a fresh recording. See the
   card. Avatar resolution is identical to the other clients: the stored `avatar` field when it
   is in the set, else a stable MurmurHash64A of the agent name into the
   20-name list (bit-for-bit parity with the client's
-  `std::hash<string>`), else the user silhouette. PNGs are 192 px
+  `std::hash<string>`), else the human portrait. PNGs are 192 px
   rasters of `hive-client/data/avatars/` bundled in assets.
 - **Voice session** — the shared voice halo runs in an OpenGL ES 2.0
   surface with a C++/NDK adapter. TALK starts recording, SEND queues a new message and ✕

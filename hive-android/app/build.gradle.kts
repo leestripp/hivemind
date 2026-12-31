@@ -11,9 +11,9 @@ android {
         applicationId = "com.hivemind.voice"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
+        versionCode = 7
         testInstrumentationRunner = "com.hivemind.voice.KokoroSmokeTest"
-        versionName = "1.5.5"
+        versionName = "1.5.7"
 
         externalNativeBuild {
             cmake {

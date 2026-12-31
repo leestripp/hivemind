@@ -1,5 +1,5 @@
 // Avatars: the name→creature mapping must match hive-android Avatars.kt
-// and hive-client auto_avatar exactly — all three hash the agent name
+// and the GTK roster exactly — all three hash the agent name
 // with MurmurHash64A (libstdc++ std::hash) into the same ordered set.
 // These expected values were cross-checked against a reference
 // MurmurHash64A(seed 0xc70f6907) implementation.
@@ -18,6 +18,17 @@ TEST_CASE("avatar set: 20 creatures, bees first (brand order)") {
     REQUIRE(names[3] == "honey-bee");
     REQUIRE(names[4] == "bumblebee");
     REQUIRE(names.back() == "cricket");
+}
+
+TEST_CASE("avatar labels use the portrait name alone") {
+    REQUIRE(hv::avatarLabel("user") == "User");
+    REQUIRE(hv::avatarLabel("queen-bee") == "Queen Bee");
+    REQUIRE(hv::avatarLabel("blue-butterfly") == "Blue Butterfly");
+    for (const auto& id : hv::avatarNames()) {
+        auto label = hv::avatarLabel(id);
+        REQUIRE(label.find_first_of("()-") == std::string::npos);
+        REQUIRE(label.size() == id.size());
+    }
 }
 
 TEST_CASE("auto avatar: stable name-hash, matches the other clients") {

@@ -26,7 +26,7 @@ function ensureEditor() {
   editor.id = 'agent-editor-modal';
   editor.className = 'modal-overlay hidden';
   const avatarChoices = AVATARS.map((name) => {
-    const label = name.replaceAll('-', ' ');
+    const label = name.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
     return `<label class="avatar-option" title="${esc(label)}">
       <input type="radio" name="agent-avatar" value="${esc(name)}" aria-label="${esc(label)}">
       <img src="${avatarSrc({ name: '', avatar: name })}" width="42" height="42" alt="">

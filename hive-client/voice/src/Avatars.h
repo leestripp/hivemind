@@ -15,6 +15,9 @@ namespace hv {
 // The 20-creature set (bees first — brand), same order as Avatars.kt.
 const std::vector<std::string>& avatarNames();
 
+// Plain title for a bundled avatar ID, shared by both desktop pickers.
+std::string avatarLabel(std::string id);
+
 // Stable MurmurHash64A of `name` into the set — identical to the
 // Android/desktop clients for the same name (std::hash on libstdc++ is
 // MurmurHash64A, the constant Avatars.kt was verified against).

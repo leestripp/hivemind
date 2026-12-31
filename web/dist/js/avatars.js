@@ -1,14 +1,10 @@
 // Shared Hive-garden avatar selection and GTK-compatible name hashing.
 import { esc } from './util.js';
 // ── auto avatar — mirrors the GTK client exactly ──────────────────────
-// Client: auto_avatar(name) = AVATARS[std::hash<string>(name) % 20], and
+// Client: hv::autoAvatar(name) = AVATARS[std::hash<string>(name) % 20], and
 // libstdc++ std::hash<string> is MurmurHash64A(seed 0xc70f6907).
-// Reimplemented here (BigInt) so the web picks the same department head
-// the client shows in the roster/bubbles. Order must match the client's
-// avatar_names() (department pairs: male, then female).
+// Keep this in the same order as hv::avatarNames() and Android's Avatars.kt.
 const AVATARS = [
-  // Hive-garden creature set (hexagon badges) — bees first.
-  // Order must match the GTK client's avatar_names().
   'queen-bee', 'worker-bee', 'drone-bee', 'honey-bee', 'bumblebee',
   'ladybug', 'butterfly', 'blue-butterfly', 'dragonfly', 'firefly',
   'caterpillar', 'snail', 'ant', 'beetle', 'spider',
@@ -37,13 +33,13 @@ function murmur64a(str) {
 }
 
 // "Auto" avatar for agents/templates without an explicit choice: stable
-// name hash into the dept-head set (same pick as the client).
+// name hash into the portrait set (same pick as the client).
 const autoAvatar = (name) => AVATARS[Number(murmur64a(name) % BigInt(AVATARS.length))];
 // Stale stored choices (old department set) fall back to the hash pick —
 // a missing file must never render a broken image.
 const avatarSrc = (t) => {
   const a = t.avatar && AVATARS.includes(t.avatar) ? t.avatar : autoAvatar(t.name);
-  return '/avatars/' + esc(a) + '.svg';
+  return '/avatars/' + esc(a) + '.svg?v=20261231a';
 };
 
 

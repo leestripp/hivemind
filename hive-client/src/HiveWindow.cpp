@@ -9,6 +9,7 @@
 #include "SpeechText.h"
 #include "TtsEngine.h"
 #include "VoiceView.h"
+#include "Avatars.h"
 #include "MediaPlayer.h"
 #include "text_utils.h"
 
@@ -220,28 +221,7 @@ static Glib::RefPtr<Gdk::Pixbuf> avatar_pixbuf(const std::string& name, int size
 }
 
 
-// Hive-garden avatar set (data/avatars): 20 cartoon creatures on hexagon
-// badges — five bees first (they are the HiveMind brand), then the garden
-// friends. Ordered so picker grids open with the bees.
-const std::vector<std::string>& avatar_names() {
-    static const std::vector<std::string> names = {
-        "queen-bee", "worker-bee", "drone-bee", "honey-bee", "bumblebee",
-        "ladybug", "butterfly", "blue-butterfly", "dragonfly", "firefly",
-        "caterpillar", "snail", "ant", "beetle", "spider",
-        "moth", "grasshopper", "worm", "mantis", "cricket",
-    };
-    return names;
-}
-
-// "Auto" avatar choice: stable hash of the agent name into the dept set, so
-// an uncustomized agent keeps the same face across roster and bubbles.
-const std::string& auto_avatar(const std::string& name) {
-    return avatar_names()[std::hash<std::string>{}(name) % avatar_names().size()];
-}
-
-// Department-head avatar from the bundled SVG set. auto_avatar keeps an
-// agent's face consistent across the roster and every bubble; the user gets
-// the person-silhouette hex.
+// Shared portraits for the roster, voice and chat.
 //
 // HiDPI (Wayland/4K): GTK works in logical pixels and the compositor scales;
 // for raster content to stay crisp the pixbuf must carry scale × logical
@@ -254,16 +234,16 @@ constexpr int AVATAR_SUPERSAMPLE = 2; // HiDPI oversampling factor
 Gtk::Widget* make_avatar(const std::string& name, bool is_user,
                          int logical = AVATAR_LOGICAL,
                          const std::string& avatar = "") {
-    // Chosen avatar wins; "" = user silhouette for the human, stable
+    // Chosen avatar wins; "" = user portrait for the human, stable
     // name-hash into the set for agents. Fallback chain for STALE choices
     // (stored avatar names from a replaced set, e.g. old department heads
     // after the hive-garden redesign): missing resource -> auto hash ->
-    // user silhouette. Never render nothing — and never crash.
+    // user portrait. Never render nothing — and never crash.
     std::string res = avatar.empty()
-        ? (is_user ? "user" : auto_avatar(name))
+        ? (is_user ? "user" : hv::autoAvatar(name))
         : avatar;
     if (resource_text("/com/hivemind/client/avatars/" + res + ".svg").empty())
-        res = is_user ? "user" : auto_avatar(name);
+        res = is_user ? "user" : hv::autoAvatar(name);
     if (resource_text("/com/hivemind/client/avatars/" + res + ".svg").empty())
         res = "user";
     auto* img = Gtk::make_managed<Gtk::Image>();
@@ -607,7 +587,7 @@ void HiveWindow::on_settings() {
     name->set_placeholder_text("You");
     name->set_text(display_name_);
 
-    // Avatar picker: default user silhouette tile, then the 20 dept heads.
+    // Avatar picker: default user portrait tile, then the agent portraits.
     auto* avatar_grid = Gtk::make_managed<Gtk::Grid>();
     avatar_grid->set_column_spacing(6);
     avatar_grid->set_row_spacing(6);
@@ -634,14 +614,14 @@ void HiveWindow::on_settings() {
         auto* img = Gtk::make_managed<Gtk::Image>();
         img->set(avatar_pixbuf("user", 64));
         img->set_pixel_size(32);
-        add_tile("", img, "Default user avatar", 0, 0);
+        add_tile("", img, hv::avatarLabel("user"), 0, 0);
     }
-    const auto& avatars = avatar_names();
+    const auto& avatars = hv::avatarNames();
     for (size_t i = 0; i < avatars.size(); ++i) {
         auto* img = Gtk::make_managed<Gtk::Image>();
         img->set(avatar_pixbuf(avatars[i], 64));
         img->set_pixel_size(32);
-        add_tile(avatars[i], img, avatars[i], (int)((i + 1) % 5), (int)((i + 1) / 5));
+        add_tile(avatars[i], img, hv::avatarLabel(avatars[i]), (int)((i + 1) % 5), (int)((i + 1) / 5));
     }
 
     auto* name_lbl = Gtk::make_managed<Gtk::Label>("Display name");
@@ -5330,10 +5310,7 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
     host_warn->set_xalign(0);
     host_warn->add_css_class("error-label");
 
-    // Avatar picker: the 20 department-head SVGs (10 depts x male/female).
-    // "Auto" (default) hashes the agent name into the set. ToggleButton
-    // group = radio behavior. Layout: full-width Auto row, then dept pairs
-    // side by side, two departments per row.
+    // Auto uses the name hash. Explicit choices retain their stable IDs.
     auto* avatar_grid = Gtk::make_managed<Gtk::Grid>();
     avatar_grid->set_column_spacing(6);
     avatar_grid->set_row_spacing(6);
@@ -5348,6 +5325,7 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
         b->set_child(*content);
         b->add_css_class("avatar-pick");
         b->set_tooltip_text(tip);
+        set_accessible_label(*b, tip);
         avatar_tiles->push_back({val, b});
         if (!group_leader) { group_leader = b; if (chosen_avatar->empty()) b->set_active(true); }
         else { b->set_group(*group_leader); if (val == *chosen_avatar) b->set_active(true); }
@@ -5362,26 +5340,12 @@ void HiveWindow::show_agent_dialog(const nlohmann::json* existing) {
         add_tile("", lbl, "Auto  —  pick an avatar based on the agent's name",
                  0, 0, 4);
     }
-    // "it-support-female" -> "IT Support (female)"
-    auto pretty = [](const std::string& v) {
-        std::string p = v;
-        bool female = false;
-        if (p.size() > 7 && p.compare(p.size() - 7, 7, "-female") == 0) {
-            female = true;
-            p.resize(p.size() - 7);
-        }
-        for (auto& c : p) if (c == '-') c = ' ';
-        if (p == "it support") p = "IT Support";
-        else if (!p.empty()) p[0] = (char)std::toupper((unsigned char)p[0]);
-        return female ? p + " (female)" : p + " (male)";
-    };
-    const auto& avatars = avatar_names();
+    const auto& avatars = hv::avatarNames();
     for (size_t i = 0; i < avatars.size(); ++i) {
         auto* img = Gtk::make_managed<Gtk::Image>();
         img->set(avatar_pixbuf(avatars[i], 64));
         img->set_pixel_size(32);
-        // pairs stay together: cols 0-1 = dept A, cols 2-3 = dept B
-        add_tile(avatars[i], img, pretty(avatars[i]),
+        add_tile(avatars[i], img, hv::avatarLabel(avatars[i]),
                  (int)(i % 4), (int)(1 + i / 4));
     }
 
