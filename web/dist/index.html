@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>HiveMind</title>
-<link rel="stylesheet" href="css/base.css?v=20261231c">
+<link rel="stylesheet" href="css/base.css?v=20261231d">
   <link rel="stylesheet" href="css/settings.css?v=20261004a">
 </head>
 <body>
@@ -299,29 +299,22 @@
       <div class="page-head">
         <div><h2>🧩 Skills</h2></div>
       </div>
-      <section class="skills-guide" aria-labelledby="skills-guide-title">
-        <h3 id="skills-guide-title">The preferred way: just ask an agent</h3>
-        <p>
-          Ask any agent to install, create, fix, or remove a skill. They can put
-          a shared skill in <code>/workspace/.agents/skills/</code> for everyone,
-          or a private skill in their own <code>~/.agents/skills/</code>—and
-          they'll manage it for you.
-        </p>
-        <p>
-          Want a shared skill to belong to particular agents? Just say so. Agents
-          can record the owner or intended users in <code>SKILL.md</code>; the
-          others read that guidance and respect it.
-        </p>
-      </section>
+      <aside class="skills-guide" role="note" aria-labelledby="skills-guide-title">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.3"/>
+        </svg>
+        <div>
+          <strong id="skills-guide-title">Note</strong>
+          <p>This page lists starter skills only. Ask your agent what else it can use,
+            including built-in, shared and private skills. You can also ask it to create
+            or update a skill for itself or the whole team.</p>
+        </div>
+      </aside>
       <div class="page-head skills-starters">
         <div>
-          <h3>Starter skills — just to get you started</h3>
-          <p class="muted">
-            These optional curated skills are only here to get you started.
-            Install for all agents places a writable copy in each worker's shared
-            workspace. Reconnects fill in missing copies without overwriting edits;
-            uninstall removes only that starter, never agents' own skills.
-          </p>
+          <h3>Starter skills</h3>
+          <p>Each worker gets a shared copy. Reconnecting installs missing copies and preserves edits.</p>
         </div>
       </div>
       <div id="skills-registry" class="agents-grid"><p class="muted">loading…</p></div>
@@ -532,7 +525,7 @@
 </div>
 
 
-<script type="module" src="js/main.js?v=20261231c"></script>
+<script type="module" src="js/main.js?v=20261231d"></script>
   <div id="task-modal" class="modal-overlay hidden">
     <div class="modal-panel">
       <div class="modal-head"><h3>Add Task</h3><button class="icon-btn" data-close title="Close">✕</button></div>

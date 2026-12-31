@@ -30,6 +30,20 @@ That is the shared, writable workspace tier. HiveMind discovery can pick up a ne
 starter on rescan. Native CLI caches follow their own lifecycle. An offline enrolled worker receives missing starters
 on reconnect, before the hub spawns its agents.
 
+The card shows server installation separately from worker delivery.
+After installation, it lists confirmations, offline workers and transfer
+failures inline. The registry stores no live inventory of worker files.
+
+The base agent image includes Poppler, qpdf, English Tesseract OCR and the
+Python libraries used for PDF reading, rendering and creation. Installing a
+starter only copies files. Older images and bare-metal agents may need
+these dependencies installed separately. Test an image offline from the
+repository root with a temporary document.
+
+```bash
+podman run --rm -i --network=none --entrypoint=python3 localhost/hive-agent:latest -I - < hive-agent/tests/pdf_smoke.py
+```
+
 These are **starting copies, not a read-only library**. Ask an agent to correct
 or improve one and it can edit the shared copy through its normal tools. A
 reconnect never overwrites an existing copy, including an agent-edited one.

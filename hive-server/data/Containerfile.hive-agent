@@ -121,6 +121,16 @@ RUN chmod 0755 /usr/local/bin/browser_driver.py && chmod 0644 /etc/xdg/openbox/m
 
 ENV DISPLAY=:99
 
+# The PDF starter provides instructions and scripts. Supply the readers
+# separately so installing a skill never runs code from its repository.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        poppler-utils qpdf tesseract-ocr tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip install --no-cache-dir --only-binary=:all: --target=/opt/hive-pdf \
+        pypdf pdfplumber pdf2image pytesseract reportlab \
+    && echo /opt/hive-pdf > "$(python3 -c 'import site; print(site.getsitepackages()[0])')/hive-pdf.pth" \
+    && python3 -I -c 'import pypdf, pdfplumber, pdf2image, pytesseract, reportlab'
+
 USER hive
 WORKDIR /workspace
 
