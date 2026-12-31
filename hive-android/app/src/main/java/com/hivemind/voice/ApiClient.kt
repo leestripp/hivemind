@@ -256,7 +256,7 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
     }
 
     /** GET /api/threads/:id/activity → busy + first error, if any. */
-    fun activity(threadId: String): Activity {
+    fun activity(threadId: String, expected: String = ""): Activity {
         val obj = JSONObject(request("GET", "/api/threads/$threadId/activity"))
         var error = ""
         var partial = ""
@@ -270,9 +270,16 @@ class ApiClient(baseUrl: String, private val apiKey: String) {
                 // still true — only a LIVE cancelling turn means "dying".
                 if (t.optBoolean("cancelling", false) &&
                         !t.optBoolean("done", false)) cancelling = true
+                val sources = t.optJSONArray("source_message_ids")
+                if (expected.isNotEmpty() && sources != null &&
+                    (0 until sources.length()).none { sources.optString(it) == expected }) continue
                 if (t.optBoolean("can_steer")) steerable.add(t.optString("task_id"))
                 val e = t.optString("error", "")
-                if (error.isEmpty() && e.isNotEmpty()) error = e
+                if (error.isEmpty() && e.isNotEmpty()) {
+                    error = t.optString("notice").ifBlank {
+                        "The worker could not confirm the result. Check the thread before continuing."
+                    }
+                }
                 if (partial.isEmpty()) partial = t.optString("partial", "")
             }
         }

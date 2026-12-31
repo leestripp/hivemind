@@ -170,7 +170,7 @@ std::string ApiClient::latestMessageId(const std::string& thread_id) {
     return jstr(arr.back(), "id");
 }
 
-ThreadActivity ApiClient::activity(const std::string& thread_id) {
+ThreadActivity ApiClient::activity(const std::string& thread_id, const std::string& expected) {
     auto j = request("GET", "/api/threads/" + thread_id + "/activity",
                      nullptr, false);
     ThreadActivity act;
@@ -180,10 +180,17 @@ ThreadActivity ApiClient::activity(const std::string& thread_id) {
         // cancelling turn means "dying" (Android comment, verbatim).
         if (t.value("cancelling", false) && !t.value("done", false))
             act.cancelling = true;
+        // A previous turn can linger while this message is queued.
+        if (!expected.empty() && t.contains("source_message_ids")) {
+            bool matches = false;
+            for (const auto& id : t.at("source_message_ids")) matches |= id == expected;
+            if (!matches) continue;
+        }
         if (t.value("can_steer", false)) act.steer_task = jstr(t, "task_id");
         const std::string e = jstr(t, "error");
         if (!e.empty()) {
-            act.error = e;
+            act.error = jstr(t, "notice");
+            if (act.error.empty()) act.error = "The worker could not confirm the result. Check the thread before continuing.";
             break;
         }
         if (act.partial.empty()) act.partial = jstr(t, "partial");

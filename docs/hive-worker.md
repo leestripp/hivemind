@@ -218,6 +218,13 @@ tasks by ID. Roster replay cannot recover a lost home, account or workspace.
 
 ## Channel protocol (WS, JSON text frames)
 
+Stop keeps every joined delivery dispatched at stage `cancelling` until
+the worker returns a result or recovery retires the task. On reconnect
+the hub restores the stage and requests `task_resume` with `cancel=true`.
+Matching snapshots renew the cancellation grace period while a tool
+finishes. New Sends wait for the agent slot. Never replay a prompt to
+resolve an uncertain write.
+
 Hub -> worker:
 
 | op | payload | purpose |

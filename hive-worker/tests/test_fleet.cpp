@@ -19,6 +19,16 @@ using nlohmann::json;
 namespace fs = std::filesystem;
 
 int main() {
+    {
+        hwfleet::AgentSpec spec;
+        spec.cli = {{"engine","codex"}};
+        hwfleet::AgentProcess agent{spec, {}};
+        std::string failure;
+        json task = {{"op","task"},{"id","cli-fixture"},{"cli",spec.cli}};
+        assert(!agent.send(task, &failure) && failure == "runtime_starting");
+        task["cli"]["engine"] = "kimi";
+        assert(!agent.send(task, &failure) && failure == "profile_mismatch");
+    }
     // Phase 35: type -> image mapping (pure; runs without any API key or
     // containers so it always executes, even in the early-return path).
     {

@@ -41,6 +41,7 @@ public:
         std::string task_id;
         uint64_t sequence = 0;
         std::string error_code;
+        std::vector<std::string> source_message_ids;
         std::string thread_id;
         std::string agent_id;
         std::string agent_name;
@@ -144,7 +145,7 @@ public:
 
     // -- HubRouter callbacks (worker channel events) --------------------
     void restore_cli();
-    bool can_use_vault(const std::string& task, const std::string& agent,
+    bool can_control_turn(const std::string& task, const std::string& agent,
                        const std::string& worker, const std::string& thread);
     bool owns_turn(const std::string& task, const std::string& agent, const std::string& worker,
                    const std::string& thread = "");
@@ -197,7 +198,7 @@ public:
     /// Latest live turn per agent across ALL threads (roster status).
     std::unordered_map<std::string, LiveTurn> agent_activity();
 
-    /// True while the agent has any live (not done, not cancelling) turn
+    /// True while the agent has any live (including cancelling) turn
     /// in any thread. HubRouter defers grant-push respawns on this —
     /// restarting a busy brain kills the in-flight turn (2026-09-29).
     bool agent_busy(const std::string& agent_id);
@@ -261,7 +262,7 @@ private:
     // idle (complete_turn / on_agent_ready / watchdog hooks), hub
     // restarts resume claimed turns on boot, and wake TTL expiry is a visible
     // 'expired' state instead of a silent drop.
-    /// True while the agent has any live (not done, not cancelling)
+    /// True while the agent has any live (including cancelling)
     /// turn in any thread. Caller holds m_.
     bool agent_busy_locked(const std::string& agent_id) const;
     void drain_agent(const std::string& agent_id);

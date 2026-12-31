@@ -118,6 +118,7 @@ class VoiceActivity : Activity() {
      *  between the old turn dying and the queued wake dispatching. */
     private var queuedBehindStop = false
     private var lastMessageId = ""
+    private var expectedMessageId = ""
     private val finalReply = StringBuilder()
 
     // -- conversation watch ----------------------------------------------------------
@@ -518,8 +519,13 @@ class VoiceActivity : Activity() {
             api.listAgents().firstOrNull { it.id == agentId }?.busy == true
         }.getOrDefault(false)
         val queued = target.isEmpty() && (preAct?.cancelling == true || agentBusy)
-        if (target.isEmpty()) api.postMessage(threadId, text, source = "voice")
-        else api.steer(threadId, target, text, source = "voice")
+        if (target.isEmpty()) {
+            expectedMessageId = api.postMessage(threadId, text, source = "voice")
+            lastMessageId = expectedMessageId
+        } else {
+            api.steer(threadId, target, text, source = "voice")
+            expectedMessageId = ""
+        }
         ui.post {
             if (phase != Phase.THINKING) return@post
             queuedBehindStop = queued
@@ -813,7 +819,7 @@ class VoiceActivity : Activity() {
             val gen = turnGen
             io.execute {
                 try {
-                    val act = api.activity(threadId)
+                    val act = api.activity(threadId, expectedMessageId)
                     var appended = false
                     for (m in api.messagesAfter(threadId, lastMessageId)) {
                         lastMessageId = m.id
@@ -859,9 +865,8 @@ class VoiceActivity : Activity() {
         if (grew) lastProgressMs = System.currentTimeMillis()
         if (error.isNotEmpty()) {
             tts.stop()
-            toIdle("Agent error: $error")
-            speakNotice("Sorry, the agent hit an error and stopped. " +
-                        "Please try again.")
+            toIdle(error)
+            speakNotice(error)
             return
         }
         // Stop confirmation: only stand down once the turn actually died.
@@ -880,7 +885,7 @@ class VoiceActivity : Activity() {
             return
         }
         if (busy && queuedBehindStop) queuedBehindStop = false
-        if (!busy && queuedBehindStop) {
+        if (!busy && queuedBehindStop && finalReply.isEmpty()) {
             // Dead zone: the old turn died and the hub hasn't dispatched
             // our queued message's wake yet. Not done — the reply is
             // still coming. lastProgressMs is deliberately NOT refreshed

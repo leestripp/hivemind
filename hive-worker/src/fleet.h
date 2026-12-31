@@ -123,7 +123,7 @@ public:
     void start();
     void stop();            // graceful: shutdown op, then kill
     void report_ready();
-    bool send(const nlohmann::json& op);   // NDJSON line -> child stdin
+    bool send(const nlohmann::json& op, std::string* failure = nullptr);   // NDJSON line -> child stdin
 
     const std::string& id() const { return spec_.id; }
     /// The spec this process was spawned with (for respawn dedup).
@@ -182,7 +182,7 @@ public:
     void remove(const std::string& agent_id);
     /// Route an op (task / cancel) to an agent.
     /// Returns false if the agent is not running here.
-    bool send_to(const std::string& agent_id, const nlohmann::json& op);
+    bool send_to(const std::string& agent_id, const nlohmann::json& op, std::string* failure = nullptr);
 
     /// {agent_id: state} for heartbeats.
     nlohmann::json statuses() const;

@@ -118,14 +118,81 @@ int main() {
         if (msg.body == "answer")
             ++replies;
     assert(replies == 1);
-    chat.post_user_message(dm.id, "stop me");
-    assert(hub.last != id);
-    chat.cancel_thread(dm.id);
-    result["task"] = hub.last;
-    result["body"] = "late";
-    hub.on_worker_frame("rig", result);
-    for (auto& msg : threads.list_messages(dm.id))
+    // Neither Stop endpoint releases the supervisor while it is still
+    // unwinding a command. Two messages in that window must stay queued.
+    for (bool stop_agent : {false, true}) {
+        chat.post_user_message(dm.id, "stop me");
+        const auto stopping = hub.last;
+        if (stop_agent)
+            assert(chat.cancel_agent_turns(a.id) == 1);
+        else
+            chat.cancel_thread(dm.id);
+        chat.post_user_message(dm.id, "can you make the folder?");
+        chat.post_user_message(dm.id, "please check");
+        chat.on_agent_ready(a.id); // a duplicate ready event cannot free it
+        assert(hub.last == stopping);
+        assert(chat.agent_busy(a.id) && chat.busy(dm.id));
+        assert(!chat.can_control_turn(stopping, a.id, "rig", dm.id));
+        assert(deliveries.queued_for_thread(a.id, dm.id, 0, 10).size() == 2);
+        result["task"] = stopping;
+        result["body"] = "late";
+        hub.on_worker_frame("rig", result);
+        const auto next = hub.last;
+        assert(next != stopping);
+        assert(deliveries.find_all_by_task(stopping).at(0).state == "dropped");
+        assert(deliveries.find_all_by_task(next).size() == 2);
+        hub.on_worker_frame("rig", result);
+        assert(hub.last == next && chat.agent_busy(a.id));
+        result["task"] = next;
+        result["body"] = "follow-up";
+        hub.on_worker_frame("rig", result);
+        assert(!chat.agent_busy(a.id));
+        for (const auto& row : deliveries.find_all_by_task(next))
+            assert(row.state == "done");
+    }
+    for (const auto& msg : threads.list_messages(dm.id))
         assert(msg.body != "late");
     assert(deliveries.pending_cli().empty());
+    // Crash between Stop and confirmation. A late started ack must not
+    // undo cancellation, even if a second thread has already queued work.
+    auto other = threads.create_thread("Other", "dm", {a.id});
+    chat.post_user_message(dm.id, "slow tool");
+    const auto slow = hub.last;
+    chat.cancel_thread(dm.id);
+    chat.acknowledge(slow, "started", "");
+    const auto queued = chat.post_user_message(other.id, "other question");
+    assert(deliveries.pending_cli().at(0).stage == "cancelling");
+    ChatService recovered{agents, threads, hub, deliveries};
+    hub.set_chat_service(&recovered);
+    recovered.on_agent_ready(a.id);
+    assert(recovered.agent_activity().at(a.id).cancelling);
+    assert(hub.last == slow);
+    assert(hub.steer("rig", a.id, dm.id, slow, "late steer") == "rejected");
+    prompt["task"] = slow;
+    hub.on_worker_frame("rig", prompt);
+    assert(!hub.cli_status(a.id).contains("approval"));
+    result["task"] = slow;
+    result["body"] = "cancelled result";
+    hub.on_worker_frame("rig", result);
+    assert(hub.last != slow && recovered.busy(other.id));
+    const auto active = recovered.agent_activity().at(a.id);
+    assert(active.source_message_ids == std::vector<std::string>{queued});
+    result["task"] = hub.last;
+    result["thread_id"] = other.id;
+    result["error_code"] = "outcome_unknown";
+    result["error"] = "synthetic-private-diagnostic";
+    result["body"] = "";
+    hub.on_worker_frame("rig", result);
+    hub.on_worker_frame("rig", result);
+    int notices = 0;
+    for (const auto& msg : threads.list_messages(other.id)) {
+        assert(msg.body.find("synthetic-private") == std::string::npos);
+        if (msg.sender_kind == "system" && msg.body.find("Check what was completed") != std::string::npos)
+            ++notices;
+    }
+    assert(notices == 1);
+    assert(recovered.activity(other.id).back().error.find("Check what was completed") != std::string::npos);
+    assert(deliveries.pending_cli().empty());
+    assert(!deliveries.oldest_queued(a.id));
     fs::remove_all(tmp);
 }

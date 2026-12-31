@@ -9,6 +9,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <array>
+#include <cerrno>
 #include <memory>
 
 namespace hive {
@@ -20,7 +21,7 @@ struct File {
     ~File() { if (fd>=0) close(fd); }
 };
 bool confined(File& file,const std::filesystem::path& root,const std::string& path,bool write) {
-    if (path.empty() || path.front()=='/' || path.contains('\0')) return false;
+    if (path.empty() || path.size()>4095 || path.front()=='/' || path.contains('\0')) return false;
     for (const auto& part:std::filesystem::path(path))
         if (part.empty() || part.string().front()=='.') return false;
     File dir{open(root.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC)};
@@ -30,6 +31,25 @@ bool confined(File& file,const std::filesystem::path& root,const std::string& pa
     how.mode=write?0600:0;
     how.resolve=RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS;
     file.fd=syscall(SYS_openat2,dir.fd,path.c_str(),&how,sizeof(how));
+    if (write && file.fd<0 && errno==ENOENT) {
+        // Resolve each component relative to its verified parent. A plain
+        // create_directories(root/path) could follow a symlink out of the drive.
+        open_how parent{};
+        parent.flags=O_PATH|O_CLOEXEC|O_DIRECTORY;
+        parent.resolve=how.resolve;
+        File cursor{fcntl(dir.fd,F_DUPFD_CLOEXEC,0)};
+        if (cursor.fd<0) return false;
+        const auto directories=std::filesystem::path(path).parent_path();
+        for (const auto& part:directories) {
+            if (mkdirat(cursor.fd,part.c_str(),0700)<0 && errno!=EEXIST) return false;
+            int next=syscall(SYS_openat2,cursor.fd,part.c_str(),&parent,sizeof(parent));
+            if (next<0) return false;
+            close(cursor.fd);
+            cursor.fd=next;
+        }
+        // Recheck the entire path from the workspace root before creating.
+        file.fd=syscall(SYS_openat2,dir.fd,path.c_str(),&how,sizeof(how));
+    }
     struct stat st{};
     return file.fd>=0 && !fstat(file.fd,&st) && S_ISREG(st.st_mode) && st.st_size<=off_t(kMax);
 }
@@ -53,7 +73,7 @@ json VaultRequestTool::get_definition() const {
         fields["upload"]={{"type","string"},{"description","Workspace-relative multipart file, no symlinks"}};
         fields["field"]={{"type","string"},{"description","Multipart field (default file)"}};
         fields["mime"]={{"type","string"},{"description","Upload MIME type"}};
-        fields["download"]={{"type","string"},{"description","New workspace-relative destination for GET"}};
+        fields["download"]={{"type","string"},{"description","New workspace-relative GET file. Missing folders are created privately."}};
     }
     json schema={{"type","object"},{"properties",fields},{"additionalProperties",false},
                  {"required",{"secret","method","path"}}};
@@ -109,7 +129,7 @@ json VaultRequestTool::execute(const json& input, HostToolContext&) {
         data.append(reinterpret_cast<const char*>(chunk->data()),chunk->size());
     }
     File file;
-    if (!confined(file,root_,destination,true)) return failure("Choose a new workspace-relative filename");
+    if (!confined(file,root_,destination,true)) return failure("Cannot create download. Use a new workspace-relative file without hidden paths or symlinks. Check write access and free space.");
     if (write(file.fd,data.data(),size)!=ssize_t(size)) return failure("Incomplete file, check free space");
     result["saved"]=destination;
     return result;

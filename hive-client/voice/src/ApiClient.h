@@ -74,7 +74,7 @@ class ApiClient {
     std::vector<ThreadMessage> messagesAfter(const std::string& thread_id,
                                              const std::string& after_id);
     std::string latestMessageId(const std::string& thread_id);
-    ThreadActivity activity(const std::string& thread_id);
+    ThreadActivity activity(const std::string& thread_id, const std::string& expected = {});
     // Agent-wide live status across EVERY thread (DM activity is blind to
     // agent-to-agent pair threads). Lightweight /api/agents/activity lookup.
     bool agentBusy(const std::string& agent_id);

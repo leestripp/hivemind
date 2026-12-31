@@ -174,6 +174,40 @@ with tempfile.TemporaryDirectory() as tmp:
             api(grant,{"name":"blog","granted":False})
             assert call()["status"]=="denied"
             assert len(api("secrets/audit")["entries"])>=10
+            # A slow tool can still be running after Stop. Its grant is
+            # immediately invalid, but the worker cannot take a new job yet.
+            api("threads/"+thread+"/cancel",{})
+            assert read("cancel")["task"]==task
+            assert not call().get("ok",False)
+            try:
+                api("threads/"+thread+"/steer",dict(body="do not enqueue",task_id=task))
+                raise AssertionError("Steer on a stopping task was accepted")
+            except urllib.error.HTTPError as e:
+                assert e.code==409
+            mids=[api("threads/"+thread+"/messages",dict(body=value))["message_id"]
+                  for value in ["first follow-up","second follow-up"]]
+            assert len(api("deliveries?agent="+aid+"&state=queued")["deliveries"])==2
+            send(op="task_result",task=task,agent=aid,thread_id=thread,body="suppressed",error="cancelled")
+            # Revoking the grant above also deferred an agent refresh. A
+            # subsequent wake must wait until the fresh supervisor is ready.
+            assert read("result_ack")["task"]==task
+            updated=read("agent_spawn")
+            assert "HIVEMIND_VAULT_NAMES=blog" not in updated["secret_env"]
+            assert len(api("deliveries?agent="+aid+"&state=queued")["deliveries"])==2
+            send(op="agent_status",agent=aid,state="ready",capabilities={"profile":updated["cli"]})
+            follow=read("task")
+            assert "first follow-up" in follow["text"] and "second follow-up" in follow["text"]
+            assert "do not enqueue" not in follow["text"]
+            send(op="task_result",task=follow["id"],agent=aid,thread_id=thread,
+                 body="",error=site_key,error_code="outcome_unknown")
+            assert read("result_ack")["task"]==follow["id"]
+            last=api("threads/"+thread+"/activity")["turns"][-1]
+            assert last["done"] and last["source_message_ids"]==mids
+            assert "Check what was completed" in last["notice"]
+            messages=api("threads/"+thread+"/messages")["messages"]
+            assert messages[-1]["sender_kind"]=="system" and last["notice"] in messages[-1]["body"]
+            assert not any(m["body"]=="suppressed" for m in messages)
+            print("Stop, rejected Steer, two queued Sends, suppressed late result and safe failure notice OK")
             print("TLS, hostname rejection, broker grants, metadata-only spawn, live task, CRUD, redirects, echo blocking, upload, chunked download and revocation OK")
     finally:
         proc.terminate()

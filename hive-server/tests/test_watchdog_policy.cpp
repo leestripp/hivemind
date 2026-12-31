@@ -149,7 +149,7 @@ int main() {
     rows = deliveries.find_all_by_task(cancel_task);
     assert(rows.size() == 1 && rows[0].state == "error");
     assert(rows[0].error == "cancel unconfirmed (watchdog)");
-    assert(system_notices(threads, dm.id, "cancel was never confirmed") == 1);
+    assert(system_notices(threads, dm.id, "Check the work before sending it again") == 1);
 
     // The late worker result remains tombstoned after explicit cancellation.
     chat.complete_turn(cancel_task, "late result must not appear", "");

@@ -409,20 +409,28 @@ void AgentProcess::report_ready(){
     if(ready.is_object() && on_event_) on_event_(spec_.id,ready);
 }
 
-bool AgentProcess::send(const json& op) {
+bool AgentProcess::send(const json& op, std::string* failure) {
     const std::string line = op.dump() + "\n";
     std::lock_guard<std::mutex> lk(m_);
+    auto reject = [&](const char* code) {
+        if (failure) *failure = code;
+        return false;
+    };
     const bool task = op.value("op","")=="task";
-    if (task && (op.value("cli",json::object())!=spec_.cli ||
-                 !op.value("id","").starts_with("cli-"))) return false;
-    if (task &&
-        (!ready_.is_object() || op.contains("llm") || !unanswered_.empty())) return false;
-    if (stdin_fd_ < 0) return false;
+    if (task) {
+        if (op.value("cli",json::object())!=spec_.cli) return reject("profile_mismatch");
+        if (op.contains("llm") || !op.value("id","").starts_with("cli-"))
+            return reject("protocol_error");
+        if (!unanswered_.empty()) return reject("runtime_busy");
+        if (!ready_.is_object()) return reject("runtime_starting");
+    }
+    if (stdin_fd_ < 0) return reject("runtime_offline");
     const char* p = line.data();
     size_t left = line.size();
     while (left > 0) {
         ssize_t n = ::write(stdin_fd_, p, left);
-        if (n <= 0) return false;
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return reject("outcome_unknown");
         p += n; left -= (size_t)n;
     }
     if (op.value("op", "") == "task")
@@ -556,11 +564,14 @@ void Fleet::remove(const std::string& agent_id) {
                    / ("home-" + agent_id), ec);
 }
 
-bool Fleet::send_to(const std::string& agent_id, const json& op) {
+bool Fleet::send_to(const std::string& agent_id, const json& op, std::string* failure) {
     std::lock_guard<std::mutex> lk(m_);
     auto it = agents_.find(agent_id);
-    if (it == agents_.end()) return false;
-    return it->second->send(op);
+    if (it == agents_.end()) {
+        if (failure) *failure = "runtime_offline";
+        return false;
+    }
+    return it->second->send(op, failure);
 }
 
 

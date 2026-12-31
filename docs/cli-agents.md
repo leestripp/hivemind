@@ -166,6 +166,11 @@ is for administration. A steer is recorded only after native acceptance.
 Stale guidance fails without enqueueing. A timeout is uncertain. Check the
 thread before sending again. Stop targets the current native turn.
 
+While a stopped task finishes, new Sends stay in the durable queue, even
+from another thread. Stop immediately disables steering, approval and vault
+access for that task. Once it retires, queued messages run in order under
+the usual joining rules. A late result cannot post a second reply.
+
 Replies and attachments belong to the source thread even if every client
 has left it. The old global conversation is removed on upgrade. Its messages
 are retained offline in `threads.db` in `retired_messages`, outside chat
@@ -200,6 +205,8 @@ the full JSON or text up to 512 KiB. For POST, PUT or PATCH supply a JSON
 object in `body` (512 KiB maximum) or a multipart `upload` with optional
 `field` and `mime`. GET can save a `download` to a new file. Transfers use
 workspace-relative paths, disallow symlinks and cap files at 20 MiB.
+Downloads create missing parent directories with owner-only permissions
+and refuse to overwrite a file.
 File options require Codex full access with approval set to never, or
 auto approval in Kimi or Icarus. Site limits can be lower.
 

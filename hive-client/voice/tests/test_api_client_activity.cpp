@@ -24,6 +24,13 @@ public:
                              "forge":{"busy":true,"partial_len":7}
                          }})");
                      });
+        server_->get("/api/threads/chat/activity",
+            [](const OmniNet::HTTP::Request&, OmniNet::HTTP::Response& res) {
+                res.setBody(R"({"busy":false,"turns":[
+                    {"source_message_ids":["earlier"],"error":"private details","notice":"Wait for Ready.","done":true},
+                    {"source_message_ids":["joined-a","joined-b"],"partial":"current","done":true}
+                ]})");
+            });
         thread_ = std::jthread([this] { server_->start(); });
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
@@ -46,4 +53,8 @@ TEST_CASE("agent activity reads the hub's agents envelope", "[voice-api]") {
     REQUIRE(api.agentBusy("bob"));
     REQUIRE(api.agentBusy("forge"));
     REQUIRE_FALSE(api.agentBusy("missing"));
+    REQUIRE(api.activity("chat","earlier").error == "Wait for Ready.");
+    REQUIRE(api.activity("chat","joined-b").error.empty());
+    REQUIRE(api.activity("chat","joined-a").partial == "current");
+    REQUIRE(api.activity("chat","queued").partial.empty());
 }

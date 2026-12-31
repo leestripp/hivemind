@@ -26,7 +26,7 @@ int dispatch_failures(ThreadStore& threads, const std::string& tid) {
     int n = 0;
     for (const auto& m : threads.list_messages(tid))
         if (m.sender_kind == "system" &&
-            m.body.find("dispatch to agent") != std::string::npos)
+            m.body.find("Message queued for ") != std::string::npos)
             ++n;
     return n;
 }

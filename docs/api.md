@@ -21,8 +21,8 @@ capabilities, delivery acknowledgements and compatibility.
 | `GET /api/shares?agent=` | agent-to-agent file shares (2026-10-11, admin scope): metadata audit surface for the `share_file` tool — sender/target/size/state (`active`/`revoked`)/fetch counters; cross-rig fetch relays bytes without storing them in the hub DB (staged on the sender's worker) |
 | `GET /api/threads/:id/messages?after=` | incremental poll |
 | `POST /api/threads/:id/messages` | enqueue a user message for eligible participants. Optional `"source":"user"` or `"source":"voice"`; anything else → 400 |
-| `GET /api/threads/:id/activity` | `turns[]` with `task_id`, `can_steer`, `sequence`, `error_code` and live state (streamed deltas, busy flags, elapsed/quiet time, LLM/tool phase, repeated-tool count and warning-only `stalled`) — fed by worker `task_delta`/`task_progress` events |
-| `POST /api/threads/:id/cancel` | cancel in-flight turns + mute agent fan-in on the thread (~10 min) |
+| `GET /api/threads/:id/activity` | `turns[]` with `task_id`, `source_message_ids`, `can_steer`, `sequence`, `error_code`, `notice` and live state (streamed deltas, busy flags, elapsed/quiet time, LLM/tool phase, repeated-tool count and warning-only `stalled`) |
+| `POST /api/threads/:id/cancel` | Stop in-flight turns and mute agent fan-in on the thread (~10 min). New Sends wait for the stopped task to retire. |
 | `GET /api/threads` | each thread carries `unread`: non-user messages newer than the persisted `user` read mark (no mark → all) — the client's badge count, survives restarts. `unread` is gated to user-relevant threads (2026-10-01): kind `user`/kind `dm`, or any group the user has posted in — pure agent-to-agent threads always report 0. Also `group_id`: custom thread-group id or null (= smart group derived from `kind`) |
 | `GET /api/thread-groups` | user's custom thread groups (id/name/position/member_count) |
 | `POST /api/thread-groups` | create group `{name}` → 201 `{id}` |
@@ -55,7 +55,13 @@ workers `503` and timeouts `504`. Playback never falls back to a full download.
 Watch time and seeking determine how many bytes cross the hub. No media URL
 contains the key and the hub keeps no video copy.
 
-### Steering
+### Turn status and steering
+
+Match the posted message ID against `source_message_ids` before showing
+progress or speaking an error. A joined turn can have several IDs. On
+failure, use the hub's safe `notice` for guidance. The hub also records the
+failure on the original thread as a system message. Check the work before
+retrying any turn with an uncertain outcome.
 
 1. Read `GET /api/threads/:id/activity`. Select one live `turns[]` entry with
    `can_steer: true`. Use that exact task ID even in a multi-agent thread.

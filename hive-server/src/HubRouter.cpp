@@ -127,6 +127,7 @@ bool HubRouter::dispatch_cli(const RosterAgent& agent, const std::string& thread
 
 std::string HubRouter::steer(const std::string& worker,const std::string& agent,
                              const std::string& thread,const std::string& task,const std::string& text){
+    if (!chat_ || !chat_->can_control_turn(task,agent,worker,thread)) return "rejected";
     const auto id=hivemind::db::uuid_v4();
     std::future<bool> result;
     {
@@ -157,7 +158,7 @@ bool HubRouter::answer_approval(const std::string& agent, const std::string& tas
     const auto pending = status.value("approval", json::object());
     auto thread = pending.value("thread_id","");
     if (!chat_ || id.empty() || pending.value("id","") != id || pending.value("task","") != task ||
-        !chat_->owns_turn(task, agent, worker, thread)) return false;
+        !chat_->can_control_turn(task, agent, worker, thread)) return false;
     {
         std::lock_guard lock(m_);
         auto it = cli_status_.find(agent);
@@ -439,7 +440,7 @@ void HubRouter::handle_secret_req(const std::string& worker,
         auto a = agents_.get_agent(agent_id);
         return chat_ && a && a->worker==worker && task.starts_with("cli-") && !thread.empty()
             && hivemind::cli::resolved(a->cli)["secrets"]=="hive"
-            && chat_->can_use_vault(task,agent_id,worker,thread);
+            && chat_->can_control_turn(task,agent_id,worker,thread);
     };
     if (id.empty() || id.size()>128 || !live()) {
         channel_.send(worker,response);
@@ -662,9 +663,9 @@ void HubRouter::on_heartbeat(const std::string& worker,
     flush_pending_spawns();
     if(chat_){
         for(const auto& [aid,turn]:chat_->agent_activity())
-            if(turn.worker==worker && turn.activity_kind=="persisting")
+            if(turn.worker==worker && (turn.cancelling || turn.activity_kind=="persisting"))
                 channel_.send(worker,{{"op","task_resume"},{"agent_id",aid},
-                    {"thread_id",turn.thread_id},{"task",turn.task_id}});
+                    {"thread_id",turn.thread_id},{"task",turn.task_id},{"cancel",turn.cancelling}});
     }
     std::lock_guard<std::mutex> lk(m_);
     last_seen_[worker] = std::chrono::steady_clock::now();
@@ -712,6 +713,8 @@ void HubRouter::on_worker_frame(const std::string& worker,
                 channel_.send(worker,{{"op","result_ack"},{"task",task_id},{"agent_id",agent_id}});
             return;
         }
+        if (op == "task_approval" &&
+            !chat_->can_control_turn(task_id, agent_id, worker, frame.value("thread_id",""))) return;
         if (op == "task_approval" || op == "task_result") {
             std::lock_guard lock(m_);
             auto it = cli_status_.find(agent_id);

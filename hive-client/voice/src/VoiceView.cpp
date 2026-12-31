@@ -442,7 +442,9 @@ void VoiceView::sendAndEnterWait(const std::string& text, const std::string& tar
     const bool agentBusy = haveSharedAgentBusy_ && sharedAgentBusy_;
     const bool queuedBehindStop = havePre && preAct.cancelling;
     const bool queued = target.empty() && (queuedBehindStop || agentBusy);
-    api_->postMessage(thread_id_, text, "voice", target);
+    const auto sent = api_->postMessage(thread_id_, text, "voice", target);
+    expectedMessageId_ = target.empty() ? sent : "";
+    if (target.empty()) lastMessageId_ = sent;
     toUi([this, queued, queuedBehindStop] {
         if (phase_ != Phase::Thinking) return;
         // Only a cancelling DM needs the special dead-zone wait below.
@@ -858,7 +860,7 @@ void VoiceView::pollTick() {
     const bool haveAgentBusy = haveSharedAgentBusy_;
     post([this, gen, agentBusy, haveAgentBusy] {
         try {
-            ThreadActivity act = api_->activity(thread_id_);
+            ThreadActivity act = api_->activity(thread_id_, expectedMessageId_);
             bool appended = false;
             for (const auto& m : api_->messagesAfter(thread_id_, lastMessageId_)) {
                 lastMessageId_ = m.id;
@@ -906,9 +908,8 @@ void VoiceView::handleTick(bool threadBusy, bool agentBusy,
             threadBusy, {haveAgentBusy, agentBusy})};
     if (!error.empty()) {
         tts_->stop();
-        toIdle("Agent error: " + error);
-        speakNotice("Sorry, the agent hit an error and stopped. Please "
-                    "try again.");
+        toIdle(error);
+        speakNotice(error);
         return;
     }
     // Stop confirmation: only stand down once the turn actually died.
@@ -923,7 +924,7 @@ void VoiceView::handleTick(bool threadBusy, bool agentBusy,
         return;
     }
     if (busy && queuedBehindStop_) queuedBehindStop_ = false;
-    if (!busy && queuedBehindStop_) {
+    if (!busy && queuedBehindStop_ && finalText_.empty()) {
         schedulePollTick(kPollMs);
         return;
     }

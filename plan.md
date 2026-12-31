@@ -1,3 +1,19 @@
+# Reliable message delivery and visible errors · 31 December 2026
+
+Two Sends after Stop were rejected while the worker still owned the cancelled task. The hub had released its busy check early. The active Codex profile remained full access with approval set to never. An earlier vault download also failed before its destination folder existed.
+
+1. Reproduce both failures in regression tests. Exercise thread Stop and agent Stop, two follow-ups, duplicate ready and completion events, joined messages and the existing cancellation watchdog.
+2. Keep the single agent slot occupied until worker completion or bounded recovery. Close access to steering, approvals and vault operations immediately on Stop. Preserve the originating thread, queue order, task identity and cancellation across reconnects. Never resubmit an uncertain turn.
+3. Create missing private download directories under the workspace without symlinks, traversal or overwrites. Keep file access gated by the existing profile.
+4. Distinguish busy, unavailable, profile mismatch and uncertain delivery. Show concise, actionable, credential-safe failures in the originating thread and check the desktop and Android delivery indicators. No duplicate replies or automatic sends after a failed Steer.
+5. Test normal Send, rapid Stop and Send, Steer rejection, cross-thread messages, reconnect, late results, shutdown, and file paths. Run the full regression suite and CLI checks. Release the affected components, preserve homes, credentials and settings, and verify the live agent. Leave stopped publication work untouched unless Lee confirms it.
+
+## Delivery verification for 1.5.9
+
+- The local hub integration test holds two Sends across Stop and a supervisor refresh, rejects stale steering, suppresses late output and checks that one safe notice survives a simulated private error. The delivery tests also exercise restart, cross-thread ordering and joined delivery rows.
+- CTest passed all 122 default tests. The host networking test requires a disposable Podman container. The native CLI checks used real Codex, Kimi and Icarus processes with local model fixtures. The Android build, signature comparison and ten web tests passed.
+- Before switching, verify the release binary against the same integration test and back up the hub state. After switching, compare the vault and native session, verify the live CLI profile, test the client installations and check the queue without resending the two failed messages.
+
 # Generic vault upgrade
 
 The hub keeps API keys encrypted and performs authenticated HTTPS calls. Skills describe the API. An agent supplies a grant name and a relative request, and receives only the result. No site-specific code or credentials in skills.

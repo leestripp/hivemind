@@ -72,6 +72,8 @@ public:
     bool has_live_wake(const std::string& target_agent_id,
                        const std::string& source_message_id);
     void claim_cli(const std::vector<std::string>& ids, const std::string& task);
+    /// Keep all joined rows recoverable while waiting for Stop confirmation.
+    void request_cancel(const std::string& task);
     void release_cli(const std::string& task);
     void acknowledge(const std::string& task, const std::string& stage,
                      const std::string& error_code = "");

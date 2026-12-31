@@ -280,6 +280,15 @@ void DeliveryStore::claim_cli(const std::vector<std::string>& ids, const std::st
     exec_sql(db.db, "COMMIT", "commit CLI dispatch");
 }
 
+void DeliveryStore::request_cancel(const std::string& task) {
+    DbGuard db{open_db(db_path_)};
+    StmtGuard st;
+    prepare(db.db, st, "UPDATE deliveries SET stage='cancelling'"
+        " WHERE task_id=? AND state='dispatched'", "record CLI cancellation");
+    bind_text(st, 1, task);
+    step_done(db.db, st, "record CLI cancellation");
+}
+
 void DeliveryStore::release_cli(const std::string& task) {
     DbGuard db{open_db(db_path_)};
     StmtGuard st;
@@ -295,7 +304,7 @@ void DeliveryStore::acknowledge(const std::string& task, const std::string& stag
     DbGuard db{open_db(db_path_)};
     StmtGuard st;
     prepare(db.db, st, "UPDATE deliveries SET stage=?,error_code=? WHERE task_id=?"
-        " AND state='dispatched' AND (stage='sent' OR (stage='received' AND ?!='received') OR ?='completed')",
+        " AND state='dispatched' AND stage!='cancelling' AND (stage='sent' OR (stage='received' AND ?!='received') OR ?='completed')",
         "CLI acknowledgement");
     bind_text(st, 1, stage);
     bind_text(st, 2, code);

@@ -1304,7 +1304,8 @@ void register_roster_routes(OmniNet::HTTP::Server& server,
             for (auto& t : chat.activity(seg[2])) {
                 auto j = json{
                     {"agent_id", t.agent_id}, {"agent_name", t.agent_name},
-                    {"partial", t.partial}, {"error", t.error},
+                    {"partial", t.partial}, {"error", t.error}, {"notice", t.error},
+                    {"source_message_ids", t.source_message_ids},
                     {"done", t.done}, {"cancelling", t.cancelling},
                 };
                 j.update(turn_diagnostics_json(t));

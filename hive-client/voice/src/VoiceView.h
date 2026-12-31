@@ -172,6 +172,7 @@ class VoiceView : public Gtk::Box {
     std::atomic<bool> stopping_{false};
     bool queuedBehindStop_ = false;
     std::string lastMessageId_;
+    std::string expectedMessageId_;
     std::string finalText_;
     std::size_t finalCredit_ = 0;
     std::deque<PendingNote> pendingSpeech_;

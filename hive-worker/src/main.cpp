@@ -952,10 +952,11 @@ int main(int argc, char* argv[]) {
                         auto reply=g_tasks->begin(frame);
                         if(!reply.is_null()){g_send_frame(reply);return;}
                     }
-                    if (!g_fleet->send_to(aid, frame) && op=="task") {
+                    std::string failure;
+                    if (!g_fleet->send_to(aid, frame, &failure) && op=="task") {
                         json reply={{"op","task_result"},{"agent",aid},{"task",frame.value("id","")},
                             {"thread_id",frame.value("thread_id","")},{"body",""},
-                            {"error","Agent is unavailable or configuration changed."},{"error_code","runtime_unavailable"}};
+                            {"error","Worker could not deliver the task."},{"error_code",failure}};
                         if(g_tasks->record(reply))g_send_frame(reply);
                     }
                     return;

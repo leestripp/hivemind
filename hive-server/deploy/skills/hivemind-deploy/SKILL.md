@@ -188,7 +188,11 @@ podman exec --user hive "$agent" sh -ec '
   A missing or mismatched key requires recovery from backup. Never create
   a replacement over an existing vault. Repeat the check after deployment.
 - Run `python3 hive-server/tests/vault_smoke.py build-deploy/hive-server/hive-server`
-  before switching. Verify the new image and running supervisor. Grantee
+  before switching. Require the Stop, two follow-up Sends, rejected Steer,
+  late result and safe failure checks. Check both queued and dispatched
+  deliveries before stopping an idle agent. A cancelling task still owns
+  the worker slot. Never replay stopped publishing work after a release.
+  Verify the new image and running supervisor. Grantee
   spawns may contain API names but must contain zero website key variables.
   Keep workers disconnected from older hubs that still send raw API values.
 - Confirm the existing admin session, agent grants and request history.
@@ -196,6 +200,10 @@ podman exec --user hive "$agent" sh -ec '
   SeeOzTogether limited to stats and guides. Never restore its retired
   publishing skill. Exercise writes on local fixtures only unless Lee
   explicitly requests a live edit.
+- Preserve Honey Bee's host user service `hive-narration.socket`. Verify
+  `/run/hive-desktop/narration.sock` is a socket inside her container and
+  the website news narration skill is readable. Keep the ChimpFlow TTS
+  credential on the host. ChimpFlow handles normalization.
 
 ## Hygiene and learning
 

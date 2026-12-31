@@ -60,5 +60,15 @@ int main() {
     assert(std::string(std::istreambuf_iterator<char>(saved),{})==content);
     args["download"]="escape/outside";
     assert(tool.execute(args,ctx).contains("error"));
+    args["download"]="narration/run/247.json";
+    assert(tool.execute(args,ctx)["saved"]=="narration/run/247.json");
+    assert(fs::file_size(root/"narration/run/247.json")==content.size());
+    assert((fs::status(root/"narration/run").permissions() & fs::perms::group_all)==fs::perms::none);
+    for (auto path : {"escape/new/private", "../outside/test", "new/../escape/test",
+                      "/tmp/unsafe", ".private/note", "result.mp3/sub/file"}) {
+        args["download"]=path;
+        assert(tool.execute(args,ctx).contains("error"));
+    }
+    assert(!fs::exists(root/"new"));
     fs::remove_all(root);
 }
