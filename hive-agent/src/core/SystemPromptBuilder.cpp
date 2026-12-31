@@ -1,9 +1,19 @@
 // Mandatory agent instructions. See docs/cli-agents.md.
 #include "SystemPromptBuilder.h"
 
-std::string SystemPromptBuilder::compose(const std::string& role, bool shared_brain) {
+std::string SystemPromptBuilder::compose(const std::string& role, bool shared_brain, bool hive_skills) {
     std::string prompt = role + "\n\n" + getReservedAgentDirsSection();
     if (shared_brain) prompt += "\n\n" + getSecondBrainSection();
+    if (hive_skills) {
+        prompt +=
+            "\n\n# HiveMind skills\n"
+            "For voice and text requests about available skills, call the HiveMind MCP tool "
+            "`discover_skills` before answering. It rescans shared .agents/skills in the workspace, "
+            "private ~/.agents/skills and built-ins. The native CLI list can differ. "
+            "Use `search_skills` by topic or domain and `load_skill` by name before using a workflow. "
+            "Check deferred tools before claiming a tool is missing. Distinguish no matches, "
+            "skipped files and failed calls. Listing skills does not authorise running them.\n";
+    }
     return prompt + "\n\n" + getExternalContentSecuritySection();
 }
 

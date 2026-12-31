@@ -45,6 +45,7 @@ def check_tools(sock, call=False):
         if engine == "kimi":
             agent = Path(os.environ["KIMI_CODE_HOME"]) / "agents/hivemind.md"
             assert ("disallowedTools: [WebSearch]" in agent.read_text()) == (disabled or use_hive)
+            assert ("discover_skills" in agent.read_text()) == ("discover_skills" in names)
         if disabled:
             assert {"message_agent", "attach_file"} <= names
             assert not names.intersection(
@@ -61,6 +62,8 @@ def check_tools(sock, call=False):
         assert {
             "message_agent",
             "brain",
+            "discover_skills",
+            "load_skill",
             "search_skills",
             "attach_file",
             "remember",
@@ -95,7 +98,16 @@ def check_tools(sock, call=False):
         {"action": "capture", "title": "Shared test", "body": "An example note"},
     )
     assert "Shared test" in tool("brain", {"action": "list"})
-    tool("discover_skills", {})
+    # A shared skill can arrive after startup. Search must work before discovery.
+    skill = Path(".agents/skills/editorial-fixture/SKILL.md")
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: editorial-fixture\ndescription: News desk\n---\nCheck dates.\n")
+    matches = json.loads(tool("search_skills", {"query": "news desk"}))["results"]
+    assert any(row["name"] == "editorial-fixture" for row in matches)
+    assert "editorial-fixture" in tool("discover_skills", {})
+    assert "Check dates." in tool("load_skill", {"skill_name": "editorial-fixture"})
+    skill.unlink()
+    assert "editorial-fixture" not in tool("search_skills", {"query": "news desk"})
     assert "delivery-1" in tool("message_agent", {"target": "Peer", "text": "test"})
     icon = Path(__file__).resolve().parents[2] / "resources/icon_192x192.jpg"
     Path("fixture.jpg").write_bytes(icon.read_bytes())
@@ -157,6 +169,7 @@ def fake_rpc(engine):
             assert p["cwd"] == os.getcwd()
             instructions = p.get("systemPrompt", p.get("developerInstructions"))
             assert "External Content and Secrets" in instructions
+            assert ("discover_skills" in instructions) == (not (Path.home() / "features-off").exists())
             assert "attach_file" in instructions and "sandbox:" in instructions
             if engine == "icarus":
                 assert Path(".daedalus/daedalus-" + p["branch"]).is_dir()

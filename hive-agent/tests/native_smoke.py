@@ -81,6 +81,8 @@ class Local(BaseHTTPRequestHandler):
                     b"External Content and Secrets" in b,
                     b"message_agent" in b,
                     b"adjusted" in b,
+                    b"discover_skills" in b and b"load_skill" in b,
+                    b"editorial-fixture" in b,
                 )
             )
             time.sleep(0.7)
@@ -341,6 +343,9 @@ if args[1] == "exec" and "--env-file" in args:
             "rig",
         )
         until(lambda: any(w.get("online") for w in api("workers")["workers"]))
+        skill = root / "worker/workspace/.agents/skills/editorial-fixture/SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text("---\nname: editorial-fixture\ndescription: News desk\n---\nCheck dates.\n")
         for engine in engines:
             calls.clear()
             cli = {"engine": engine}
@@ -389,6 +394,10 @@ if args[1] == "exec" and "--env-file" in args:
             until(lambda: not act()["busy"])
             assert not api(other + "/messages")["messages"]
             assert all(c[0] and c[1] for c in calls) and any(c[2] for c in calls), calls
+            # Check what a fresh model actually receives before any tool use.
+            assert calls[0][3], calls
+            if engine == "codex":
+                assert calls[0][4], calls
             api(t + "/steer", {"body": "late", "task_id": task}, expect=409)
             msgs = api(t + "/messages")["messages"]
             print(

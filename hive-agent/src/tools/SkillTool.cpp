@@ -15,7 +15,11 @@ using json = nlohmann::json;
 
 DiscoverSkillsTool::DiscoverSkillsTool() {
     name_ = "discover_skills";
-    description_ = "List available skills, their metadata, and the skill directories. Use this to find relevant skills or to learn where to create a new one.";
+    description_ =
+        "Rescan installed skills before answering skill availability questions. Returns metadata, "
+        "skill_directories with access flags, and skipped entries with reasons. Shared skills live "
+        "under .agents/skills in the workspace. Private skills live under ~/.agents/skills in the "
+        "agent home. Each skill has its own directory containing SKILL.md.";
 }
 
 json DiscoverSkillsTool::get_definition() const {
@@ -23,15 +27,10 @@ json DiscoverSkillsTool::get_definition() const {
         {"type", "function"},
         {"function", {
             {"name", get_name()},
-            {"description", "LIVE-RESCANS and lists all available skills with their metadata (name, description, version, path), plus skill_directories (the dirs scanned, with exists/writable flags) and skipped (dirs that looked like skills but were dropped, with reasons). To CREATE a GLOBAL skill shared by every agent on this machine, write a directory named after it containing a SKILL.md into the writable global dir /workspace/.agents/skills/ — it is picked up immediately, no restart needed. ~/.agents/skills/ is your PRIVATE container-home tier (dies with the container — never put shared skills there). /skills is the read-only built-in library and cannot be modified."},
+            {"description", description_},
             {"parameters", {
                 {"type", "object"},
-                {"properties", {
-                    {"directory", {
-                        {"type", "string"},
-                        {"description", "Optional: Directory to search for skills. Defaults to configured skill directories."}
-                    }}
-                }},
+                {"properties", json::object()},
                 {"required", json::array()}
             }}
         }}
@@ -253,7 +252,7 @@ json SearchSkillsTool::get_definition() const {
         {"type", "function"},
         {"function", {
             {"name", get_name()},
-            {"description", "Searches skills by query. Matches against skill names and descriptions."},
+            {"description", "Rescans installed skills and matches a query against names and descriptions."},
             {"parameters", {
                 {"type", "object"},
                 {"properties", {
@@ -287,6 +286,8 @@ json SearchSkillsTool::execute(const json& args, FileIO& /*file_io*/) {
         });
     }
     
+    // Shared skills can change while a CLI session stays open for days.
+    skill_manager->refresh_cache();
     auto results = skill_manager->search_skills(query);
     
     json result = json::object();

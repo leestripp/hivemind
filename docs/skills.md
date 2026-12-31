@@ -10,6 +10,12 @@ Off hides the HiveMind skill tools. Neither choice deletes files or
 prevents independent CLI instruction discovery. The search order below
 describes HiveMind discovery. See [profile settings](cli-agents.md#roster-and-context).
 
+When HiveMind provides skills, the supervisor instructs all three CLIs to
+call `discover_skills` for inventory questions in voice and text. It lists
+configured directories and skipped files with reasons. `search_skills`
+rescans by name and description. Use `load_skill` to read a matching workflow.
+An empty search alone says nothing about whether a tool is available.
+
 ## Curated starters
 
 The web UI's **Skills** page lists only the curated registry. **Install for all

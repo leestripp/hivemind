@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <string>
 #include <sstream>
+#include <utility>
 
 #include "core/SystemPromptBuilder.h"
 
@@ -31,14 +32,17 @@ TEST_SUITE("External content and secrets") {
         const auto paths = SystemPromptBuilder::getReservedAgentDirsSection();
         CHECK(paths.contains(".hive-agent"));
         CHECK(paths.contains("NEVER"));
-        for (bool brain : {true,false}) {
-            const auto prompt = SystemPromptBuilder::compose("Helper", brain);
+        for (const auto& [brain, skills] : {std::pair{true, true}, {true, false},
+                                            {false, true}, {false, false}}) {
+            const auto prompt = SystemPromptBuilder::compose("Helper", brain, skills);
             CHECK(prompt.starts_with("Helper"));
             CHECK(prompt.contains(paths));
             CHECK(prompt.contains("# Shared Second Brain") == brain);
             CHECK(prompt.ends_with(policy));
             CHECK(prompt.find(policy) == prompt.rfind(policy));
-            CHECK(prompt == SystemPromptBuilder::compose("Helper",brain));
+            for (const auto* name : {"discover_skills", "search_skills", "load_skill"})
+                CHECK(prompt.contains(name) == skills);
+            CHECK(prompt == SystemPromptBuilder::compose("Helper", brain, skills));
         }
     }
 }

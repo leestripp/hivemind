@@ -137,7 +137,8 @@ struct Supervisor::Impl {
             throw Error("invalid_profile", "Agent home required");
         opts.home = fs::canonical(getenv("HOME"));
         opts.relay = "/proc/" + std::to_string(getpid()) + "/exe";
-        opts.instructions = SystemPromptBuilder::compose(c.system_prompt, features["brain"] == "hive");
+        opts.instructions = SystemPromptBuilder::compose(
+            c.system_prompt, features["brain"] == "hive", features["skills"] == "hive");
         opts.approve = [this](std::string detail) {
             // Never truncate an action before requesting a decision. Suppress
             // credential-bearing commands instead of forwarding their values.
